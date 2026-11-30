@@ -622,8 +622,8 @@ site's own data, so the questions change as values and scores do:
   the newest week, which may still have games left).
 - **Name the Team** (`triviaTeamQuestion`): a top-150 player and four teams.
 - **Top 20** (football only, `TriviaTopTwenty`): a Sporcle-style grid of a
-  season's top 20 RBs, WRs, TEs or QBs by full-PPR points, with each slot's
-  points shown. The current season counts through the last finished week
+  season's top 20 RBs, WRs, TEs or QBs by full-PPR points, with no hints:
+  each slot shows only its rank until it's found. The current season counts through the last finished week
   (`triviaTopList`); every finished season back to 2015 comes from
   `data/nfl-seasons.js` (`triviaPastList`), the top 30 per position from
   Sleeper's season totals, written by `node scripts/refresh-seasons.js`.
@@ -631,8 +631,8 @@ site's own data, so the questions change as values and scores do:
   ends to add the new one (no Action runs it). A name fills
   its slot as soon as it's typed (`triviaMatchGuess`: full name, suffix
   optional, or a last name no one else in the top 20 has); Enter on a miss
-  says whether the player is just outside the top 20. Teams can be shown as
-  hints, and Give up reveals the rest.
+  says whether the player is just outside the top 20, and Give up reveals the
+  rest.
 
 Each game keeps a streak (Top 20 keeps a best score per position), saved in
 this browser (`ff-valuediff:trivia-best`).

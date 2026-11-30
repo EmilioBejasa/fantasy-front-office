@@ -11263,7 +11263,6 @@ function TriviaTopTwenty({ scores, players }) {
   const [guess, setGuess] = useState("");
   const [note, setNote] = useState(null);
   const [gaveUp, setGaveUp] = useState(false);
-  const [showTeams, setShowTeams] = useState(false);
   const [best, setBest] = useState(readTriviaBest);
   const past = useDataFile(loadNflSeasons, true);
   const current = season === TRIVIA_THIS_SEASON;
@@ -11319,9 +11318,6 @@ function TriviaTopTwenty({ scores, players }) {
           </select>
         </LabeledControl>
         <LabeledControl label="Position"><PillGroup options={TRIVIA_TOP_POSITIONS} value={position} onChange={setPosition} /></LabeledControl>
-        <label className="flex items-center gap-2 text-sm pb-1.5" style={{ color: "var(--text-secondary)" }}>
-          <input type="checkbox" checked={showTeams} onChange={(e) => setShowTeams(e.target.checked)} /> Show teams as hints
-        </label>
       </div>
       <div>
         <h3 className="text-lg sm:text-xl font-semibold" style={{ color: "var(--text-primary)" }}>
@@ -11361,9 +11357,9 @@ function TriviaTopTwenty({ scores, players }) {
               <span className="w-6 text-right tabular-nums font-semibold" style={{ color: "var(--text-muted)" }}>{p.rank}</span>
               <span className="flex-1 min-w-0 truncate font-medium"
                 style={{ color: found[p.id] ? "var(--text-primary)" : shown ? "var(--series-red)" : "var(--text-muted)" }}>
-                {shown ? p.name : showTeams && p.team ? p.team : "?"}
+                {shown ? p.name : "?"}
               </span>
-              <span className="tabular-nums text-xs" style={{ color: "var(--text-muted)" }}>{p.points.toFixed(1)}</span>
+              {shown && <span className="tabular-nums text-xs" style={{ color: "var(--text-muted)" }}>{p.points.toFixed(1)}</span>}
             </li>
           );
         })}

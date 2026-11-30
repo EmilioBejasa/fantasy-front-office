@@ -873,3 +873,48 @@ test("evaluateTrade: the stud premium is league-wide only; basketball dynasty cr
   const star = app.evaluateTrade([[9000], [2500, 2500, 2500, 2500]], ctx());
   assert.equal(star.winner, 0);
 });
+
+// Break Room trivia: a seeded random so the questions are repeatable.
+function seeded(seed = 1) {
+  return () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
+}
+const triviaPool = ["KC", "BUF", "DET", "PHI", "SF", "MIA"].flatMap((team, t) =>
+  [0, 1, 2].map((i) => ({ id: `${team}-${i}`, name: `${team} Player ${i}`, position: "WR", team, value: 9000 - (t * 3 + i) * 400 })));
+
+test("trivia: Higher or Lower picks two players far enough apart and knows the bigger value", () => {
+  const rand = seeded(7);
+  for (let i = 0; i < 25; i++) {
+    const q = plain(app.triviaValueQuestion([...triviaPool, { id: "pick", name: "2027 1st", position: "PICK", value: 9999 }], rand));
+    const [a, b] = q.options;
+    assert.notEqual(a.id, b.id);
+    assert.ok(![a.id, b.id].includes("pick"), "picks aren't players");
+    const value = (id) => triviaPool.find((p) => p.id === id).value;
+    assert.equal(q.answer, value(a.id) > value(b.id) ? a.id : b.id);
+    assert.ok(Math.abs(value(a.id) - value(b.id)) >= 100);
+  }
+  assert.equal(app.triviaValueQuestion([triviaPool[0]]), null);
+});
+
+test("trivia: Name the Team offers four different teams including the right one", () => {
+  const rand = seeded(3);
+  for (let i = 0; i < 25; i++) {
+    const q = plain(app.triviaTeamQuestion(triviaPool, rand));
+    assert.equal(q.options.length, 4);
+    assert.equal(new Set(q.options).size, 4);
+    assert.ok(q.options.includes(q.answer));
+    assert.equal(q.answer, triviaPool.find((p) => p.id === q.player.id).team);
+  }
+});
+
+test("trivia: Who Scored More skips the newest week and small games", () => {
+  const ids = Array.from({ length: 60 }, (_, i) => `p${i}`);
+  const players = ids.map((id) => ({ id, name: id, position: "RB", team: "DET" }));
+  const week = (f) => Object.fromEntries(ids.map((id, i) => [id, f(i)]));
+  const scores = { 1: week((i) => (i < 2 ? 30 - i * 5 : 3)), 2: week((i) => 40) };
+  assert.deepEqual(plain(app.triviaFinishedWeeks(scores)), [1]);
+  const q = plain(app.triviaPointsQuestion(scores, players, seeded(5)));
+  assert.equal(q.prompt, "Who scored more in Week 1?");
+  assert.deepEqual(q.options.map((o) => o.id).sort(), ["p0", "p1"]);
+  assert.equal(q.answer, "p0");
+  assert.equal(app.triviaPointsQuestion({ 1: scores[1] }, players), null, "one week in progress, nothing finished");
+});

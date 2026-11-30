@@ -97,6 +97,7 @@ The page is laid out like a website, themed as an **executive front office**
   | Scoreboard | Weekly Scores |
   | Waiver Desk | Waiver Wire Targets |
   | Training Room | Injuries |
+  | Break Room | Fantasy Trivia |
   | Film Room | Weekly Rankings (and Start / Sit) |
   | Boardroom | My Leagues |
   | War Room | Player Values (draft board and value list) |
@@ -107,7 +108,7 @@ The page is laid out like a website, themed as an **executive front office**
   | Player File | Player Profile (no nav entry; reached from player names) |
 
   Basketball reuses the football names for its matching rooms (Scoreboard,
-  Waiver Desk, Training Room, Boardroom, War Room, Trade Desk, Trade Ledger,
+  Waiver Desk, Training Room, Break Room, Boardroom, War Room, Trade Desk, Trade Ledger,
   Trading Floor), plus the Big Board (Player Rankings).
 
   The nav, home folder tabs, page labels and browser tab titles use the room
@@ -607,6 +608,22 @@ through the Trade Calculator's formula in that trade's league size). Real
 trades are deals both managers took, so a formula in line with them calls
 most of them close, and the side getting fewer pieces shouldn't come out
 ahead or behind on average. The tests keep it that way.
+
+### Fantasy Trivia (Break Room)
+
+`#/trivia` and `#/nba/trivia` (`TriviaRoom`) are quick games made from the
+site's own data, so the questions change as values and scores do:
+
+- **Higher or Lower** (`triviaValueQuestion`): which of two players is worth
+  more, from the top 150 by value (football in your league settings,
+  basketball in the Trading Floor's format), at least 5% apart.
+- **Who Scored More** (football only, `triviaPointsQuestion`): two QBs, RBs,
+  WRs or TEs who each scored 8+ PPR points in the same finished week (never
+  the newest week, which may still have games left).
+- **Name the Team** (`triviaTeamQuestion`): a top-150 player and four teams.
+
+Each game keeps a streak, and the best streak per sport and game is saved in
+this browser (`ff-valuediff:trivia-best`).
 
 ### Trade Market (Trading Floor)
 

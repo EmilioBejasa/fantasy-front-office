@@ -11007,6 +11007,220 @@ function NbaProfile({ data, settings }) {
   );
 }
 
+/* ---------------- Break Room: fantasy trivia (football and basketball) ---------------- */
+// Quick games built from the site's own data, so the questions change as the
+// values and scores do: Higher or Lower on trade value, Who Scored More in a
+// finished week (football) and Name the Team. Best streaks stay in this browser.
+const TRIVIA_BEST_KEY = "ff-valuediff:trivia-best";
+const TRIVIA_POOL = 150;      // top players by value: deeper names turn it into guesswork
+const TRIVIA_MIN_POINTS = 8;  // Who Scored More only asks about real performances
+const TRIVIA_POINTS_POSITIONS = new Set(["QB", "RB", "WR", "TE"]); // kickers and defenses are guesswork
+const TRIVIA_GAMES = {
+  nfl: [
+    { key: "value", label: "Higher or Lower" },
+    { key: "points", label: "Who Scored More" },
+    { key: "team", label: "Name the Team" },
+  ],
+  nba: [
+    { key: "value", label: "Higher or Lower" },
+    { key: "team", label: "Name the Team" },
+  ],
+};
+
+const triviaPick = (list, rand) => list[Math.floor(rand() * list.length)];
+function triviaShuffle(list, rand) {
+  const out = [...list];
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
+const triviaTop = (pool) => (pool || []).filter((p) => p.value > 0 && !p.pick && p.position !== "PICK")
+  .sort((a, b) => b.value - a.value).slice(0, TRIVIA_POOL);
+const triviaPlayer = (p, reveal) => ({ id: p.id, name: p.name, position: p.position, team: p.team || null, reveal });
+
+// Two players far enough apart in value that it isn't a coin flip.
+function triviaValueQuestion(pool, rand = Math.random) {
+  const top = triviaTop(pool);
+  if (top.length < 2) return null;
+  for (let tries = 0; tries < 60; tries++) {
+    const a = triviaPick(top, rand), b = triviaPick(top, rand);
+    if (a.id === b.id || Math.abs(a.value - b.value) < Math.max(100, Math.max(a.value, b.value) * 0.05)) continue;
+    return {
+      kind: "pair", prompt: "Who's worth more right now?",
+      options: [a, b].map((p) => triviaPlayer(p, `${p.value.toLocaleString()} value`)),
+      answer: a.value > b.value ? a.id : b.id,
+    };
+  }
+  return null;
+}
+
+// Finished weeks only: the newest week in the scores may still have games to play.
+function triviaFinishedWeeks(scores) {
+  const weeks = Object.keys(scores || {}).map(Number).filter((w) => w > 0).sort((a, b) => a - b);
+  return weeks.slice(0, -1).filter((w) => Object.keys(scores[w] || {}).length >= 50);
+}
+
+// Two players who both had a real game in the same finished week, at least a point apart.
+function triviaPointsQuestion(scores, players, rand = Math.random) {
+  const byId = Object.fromEntries((players || []).filter((p) => TRIVIA_POINTS_POSITIONS.has(p.position)).map((p) => [p.id, p]));
+  const weeks = triviaFinishedWeeks(scores);
+  for (let tries = 0; tries < 60 && weeks.length; tries++) {
+    const week = triviaPick(weeks, rand);
+    const ids = Object.entries(scores[week]).filter(([id, pts]) => pts >= TRIVIA_MIN_POINTS && byId[id]).map(([id]) => id);
+    if (ids.length < 2) continue;
+    const a = triviaPick(ids, rand), b = triviaPick(ids, rand);
+    const pa = scores[week][a], pb = scores[week][b];
+    if (a === b || Math.abs(pa - pb) < 1) continue;
+    return {
+      kind: "pair", prompt: `Who scored more in Week ${week}?`,
+      options: [[a, pa], [b, pb]].map(([id, pts]) => triviaPlayer(byId[id], `${pts.toFixed(1)} pts`)),
+      answer: pa > pb ? a : b,
+    };
+  }
+  return null;
+}
+
+// One player and four teams: his and three others from the pool.
+function triviaTeamQuestion(pool, rand = Math.random) {
+  const top = triviaTop(pool).filter((p) => p.team);
+  const teams = [...new Set(top.map((p) => p.team))];
+  if (top.length === 0 || teams.length < 4) return null;
+  const p = triviaPick(top, rand);
+  const others = triviaShuffle(teams.filter((t) => t !== p.team), rand).slice(0, 3);
+  return {
+    kind: "choice", prompt: `Which team does ${p.name} play for?`, player: triviaPlayer(p, p.team),
+    options: triviaShuffle([p.team, ...others], rand), answer: p.team,
+  };
+}
+
+function makeTriviaQuestion(game, { pool, scores, players }, rand = Math.random) {
+  if (game === "value") return triviaValueQuestion(pool, rand);
+  if (game === "points") return triviaPointsQuestion(scores, players, rand);
+  if (game === "team") return triviaTeamQuestion(pool, rand);
+  return null;
+}
+
+function readTriviaBest() {
+  try { return JSON.parse(localStorage.getItem(TRIVIA_BEST_KEY)) || {}; } catch (e) { return {}; }
+}
+
+function TriviaRoom({ sport, rows, scores, players, valueNote }) {
+  const games = TRIVIA_GAMES[sport];
+  const [game, setGame] = useState(games[0].key);
+  const [question, setQuestion] = useState(null);
+  const [picked, setPicked] = useState(null);
+  const [streak, setStreak] = useState(0);
+  const [best, setBest] = useState(readTriviaBest);
+  const bestKey = `${sport}:${game}`;
+  const info = games.find((g) => g.key === game);
+  const make = () => makeTriviaQuestion(game, { pool: rows, scores, players });
+
+  // A new game starts a new streak; a question is made once its data is in.
+  useEffect(() => { setQuestion(null); setPicked(null); setStreak(0); }, [game]);
+  useEffect(() => { if (!question) setQuestion(make()); }, [question, game, rows, scores, players]);
+
+  const answer = (choice) => {
+    if (picked != null || !question) return;
+    setPicked(choice);
+    if (choice !== question.answer) { setStreak(0); return; }
+    const next = streak + 1;
+    setStreak(next);
+    if (next > (best[bestKey] || 0)) {
+      const saved = { ...best, [bestKey]: next };
+      setBest(saved);
+      try { localStorage.setItem(TRIVIA_BEST_KEY, JSON.stringify(saved)); } catch (e) {}
+    }
+  };
+  const nextQuestion = () => { setPicked(null); setQuestion(make()); };
+  const done = picked != null && question != null;
+  const right = done && picked === question.answer;
+  const tone = (key) => (!done ? null : key === question.answer ? "var(--trend-up)" : key === picked ? "var(--series-red)" : null);
+  const optionStyle = (key) => ({
+    borderColor: tone(key) || "var(--border)", boxShadow: tone(key) ? `inset 0 0 0 1px ${tone(key)}` : "none",
+    background: "var(--surface-1)", color: "var(--text-primary)", opacity: done && !tone(key) ? 0.7 : 1,
+  });
+  const noWeeks = game === "points" && triviaFinishedWeeks(scores).length === 0;
+
+  return (
+    <div className="flex flex-col gap-5">
+      <header>
+        <h2 className="text-2xl sm:text-3xl font-bold tracking-tight" style={{ color: "var(--text-primary)" }}>Fantasy Trivia</h2>
+        <p className="text-sm mt-1" style={{ color: "var(--text-secondary)" }}>
+          Quick games from the site's own data, so the answers move with the market and the scores. How long a streak can you build?
+        </p>
+        <AboutData>
+          Higher or Lower and Name the Team use the top {TRIVIA_POOL} players by value{valueNote ? ` (${valueNote})` : ""}, with
+          today's teams.{sport === "nfl" ? ` Who Scored More picks a finished week from the Scoreboard and two QBs, RBs, WRs or TEs who each
+          scored at least ${TRIVIA_MIN_POINTS} PPR points that week.` : ""} Your best streak in each game is saved in this browser only.
+        </AboutData>
+      </header>
+
+      <div className="flex items-end flex-wrap gap-x-4 gap-y-3">
+        <LabeledControl label="Game"><PillGroup options={games} value={game} onChange={setGame} scroll /></LabeledControl>
+        <p className="text-sm tabular-nums pb-1.5" style={{ color: "var(--text-secondary)" }}>
+          Streak <strong style={{ color: "var(--text-primary)" }}>{streak}</strong>
+          <span style={{ color: "var(--text-muted)" }}> · Best {best[bestKey] || 0}</span>
+        </p>
+      </div>
+
+      <section className="rounded-xl border p-4 sm:p-6 flex flex-col gap-4 w-full max-w-2xl" style={{ borderColor: "var(--border)", background: "var(--surface-2)" }}>
+        <p className="text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--page-hue)" }}>{info.label}</p>
+        {!question ? (
+          <p className="text-sm" style={{ color: "var(--text-muted)" }}>{noWeeks ? "No finished weeks to ask about yet." : "Loading players…"}</p>
+        ) : (
+          <>
+            <h3 className="text-lg sm:text-xl font-semibold" style={{ color: "var(--text-primary)" }}>{question.prompt}</h3>
+            {question.kind === "pair" ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {question.options.map((o) => (
+                  <button key={o.id} type="button" onClick={() => answer(o.id)} disabled={done} aria-pressed={picked === o.id}
+                    className="rounded-lg border px-4 py-4 text-left flex flex-col gap-1 transition-colors" style={optionStyle(o.id)}>
+                    <span className="text-base font-semibold">{o.name}</span>
+                    <span className="text-xs" style={{ color: "var(--text-muted)" }}>
+                      <span style={{ color: POS_COLOR[o.position] || "inherit" }}>{o.position}</span>{o.team ? ` · ${o.team}` : ""}
+                    </span>
+                    {done && <span className="text-sm font-semibold tabular-nums mt-1">{o.reveal}</span>}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-3">
+                {question.options.map((t) => (
+                  <button key={t} type="button" onClick={() => answer(t)} disabled={done} aria-pressed={picked === t}
+                    className="rounded-lg border px-4 py-3 text-base font-semibold transition-colors" style={optionStyle(t)}>
+                    {t}
+                  </button>
+                ))}
+              </div>
+            )}
+            {done && (
+              <div className="flex items-center flex-wrap gap-3" role="status">
+                <p className="text-sm font-semibold" style={{ color: right ? "var(--trend-up)" : "var(--series-red)" }}>
+                  {right ? "Correct!" : question.kind === "choice" ? `Not quite: it's ${question.answer}.` : "Not quite."}
+                </p>
+                <button type="button" onClick={nextQuestion} autoFocus
+                  className="rounded-md px-4 py-2 text-sm font-semibold text-white" style={{ background: "var(--sport)" }}>
+                  Next question
+                </button>
+              </div>
+            )}
+          </>
+        )}
+      </section>
+    </div>
+  );
+}
+
+// Basketball's Break Room uses the Trading Floor's values in its chosen format.
+function NbaTrivia({ data }) {
+  const [format] = useNbaMarketFormat();
+  const market = useDataFile(loadNbaMarket, true);
+  const rows = useMemo(() => (market ? nbaMarketRows(market, format, data.players) : []), [market, format, data.players]);
+  return <TriviaRoom sport="nba" rows={rows} valueNote={`Trading Floor ${format} values`} />;
+}
+
 /* ---------------- site shell: routing, header, home page, footer ---------------- */
 
 // Each page has its own URL hash, so the back button, bookmarks and reloads
@@ -11027,6 +11241,8 @@ const PAGES = [
     blurb: "Live Sleeper add/drop trends plus a hand-picked list of this week's best pickups and why." },
   { key: "injuries", sport: "nfl", label: "Injuries", short: "Training Room", hash: "#/injuries", group: "Game week",
     blurb: "The live weekly injury report, who's on IR or PUP, and the earliest week each player can return." },
+  { key: "trivia", sport: "nfl", label: "Fantasy Trivia", short: "Break Room", hash: "#/trivia", group: "Game week",
+    blurb: "Quick games from the site's live data: Higher or Lower on trade value, Who Scored More and Name the Team." },
   { key: "nfl-rankings", sport: "nfl", label: "Weekly Rankings", short: "Film Room", hash: "#/rankings", group: "Game week",
     blurb: "Every player ranked by this week's projected points in your scoring, plus a start/sit call for tough lineup spots." },
   { key: "leagues", sport: "nfl", label: "My Leagues", short: "Boardroom", hash: "#/leagues", group: "Game week",
@@ -11051,6 +11267,8 @@ const PAGES = [
     blurb: "Live Sleeper add/drop trends and the players whose last two weeks beat their season average." },
   { key: "nba-injuries", sport: "nba", label: "Injury Report", short: "Training Room", hash: "#/nba/injuries", group: "Game week",
     blurb: "Every NBA player listed out, doubtful, questionable or day-to-day, most serious first." },
+  { key: "nba-trivia", sport: "nba", label: "Fantasy Trivia", short: "Break Room", hash: "#/nba/trivia", group: "Game week",
+    blurb: "Quick games from the Trading Floor's values: Higher or Lower and Name the Team." },
   { key: "nba-leagues", sport: "nba", label: "My Leagues", short: "Boardroom", hash: "#/nba/leagues", group: "Front office",
     blurb: "Your Sleeper league: this week's matchup with live win odds, the standings, and every team ranked by rest-of-season value." },
   { key: "nba-rankings", sport: "nba", label: "Player Rankings", short: "Big Board", hash: "#/nba/rankings", group: "Front office",
@@ -11091,12 +11309,14 @@ const PAGE_ICONS = {
   leagues: <path d="M3 8h18v12H3zM8 8V5h8v3M3 13h18" />,
   target: <path d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18ZM12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM12 12h.01" />,
   ledger: <path d="M5 3h14v18H5zM9 3v18M12 8h4M12 12h4M12 16h4" />,
+  trivia: <path d="M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20ZM9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01" />,
 };
 const PAGE_STYLE = {
   home: { hue: "var(--hue-blue)" },
   weekly: { hue: "var(--hue-blue)", icon: PAGE_ICONS.scores },
   waivers: { hue: "var(--hue-aqua)", icon: PAGE_ICONS.waivers },
   injuries: { hue: "var(--hue-red)", icon: PAGE_ICONS.injuries },
+  trivia: { hue: "var(--hue-orange)", icon: PAGE_ICONS.trivia },
   "nfl-rankings": { hue: "var(--hue-magenta)", icon: PAGE_ICONS.forecast },
   leagues: { hue: "var(--hue-yellow)", icon: PAGE_ICONS.leagues },
   targets: { hue: "var(--hue-red)", icon: PAGE_ICONS.target },
@@ -11110,6 +11330,7 @@ const PAGE_STYLE = {
   "nba-weekly": { hue: "var(--hue-blue)", icon: PAGE_ICONS.scores },
   "nba-waivers": { hue: "var(--hue-aqua)", icon: PAGE_ICONS.waivers },
   "nba-injuries": { hue: "var(--hue-red)", icon: PAGE_ICONS.injuries },
+  "nba-trivia": { hue: "var(--hue-orange)", icon: PAGE_ICONS.trivia },
   "nba-leagues": { hue: "var(--hue-yellow)", icon: PAGE_ICONS.leagues },
   "nba-rankings": { hue: "var(--hue-violet)", icon: PAGE_ICONS.board },
   "nba-draftboard": { hue: "var(--hue-aqua)", icon: PAGE_ICONS.draft },
@@ -12089,6 +12310,9 @@ function App() {
         {page === "weekly" && <WeeklyScores players={liveScores.players} data={liveScores} />}
         {page === "waivers" && <WaiverTargets scores={liveScores} sleeperPlayers={sleeperPlayers} values={dynasty.rows} />}
         {page === "injuries" && <InjuredReserve players={currentPlayers} reportPlayers={liveScores.players} data={liveScores} sleeperPlayers={sleeperPlayers} />}
+        {page === "trivia" && (
+          <TriviaRoom sport="nfl" rows={dynasty.rows} scores={liveScores.scores} players={liveScores.players} valueNote={describeSettings(settings)} />
+        )}
         {page === "nfl-rankings" && <NflRankings settings={settings} setSettings={setSettings} scores={liveScores} />}
         {page === "leagues" && <MyLeagues settings={settings} setSettings={setSettings} navigate={navigate} scores={liveScores} />}
         {page === "targets" && (
@@ -12108,6 +12332,7 @@ function App() {
             {page === "nba-weekly" && <NbaScoreboard {...nbaProps} />}
             {page === "nba-waivers" && <NbaWaivers {...nbaProps} />}
             {page === "nba-injuries" && <NbaInjuries {...nbaProps} />}
+            {page === "nba-trivia" && <NbaTrivia {...nbaProps} />}
             {page === "nba-leagues" && <NbaLeagues {...nbaProps} />}
             {page === "nba-rankings" && <NbaRankings {...nbaProps} />}
             {page === "nba-draftboard" && <NbaDraftBoard {...nbaProps} />}

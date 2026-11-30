@@ -11020,6 +11020,7 @@ const TRIVIA_GAMES = {
     { key: "value", label: "Higher or Lower" },
     { key: "points", label: "Who Scored More" },
     { key: "team", label: "Name the Team" },
+    { key: "top20", label: "Top 20" },
   ],
   nba: [
     { key: "value", label: "Higher or Lower" },
@@ -11153,18 +11154,22 @@ function TriviaRoom({ sport, rows, scores, players, valueNote }) {
         <AboutData>
           Higher or Lower and Name the Team use the top {TRIVIA_POOL} players by value{valueNote ? ` (${valueNote})` : ""}, with
           today's teams.{sport === "nfl" ? ` Who Scored More picks a finished week from the Scoreboard and two QBs, RBs, WRs or TEs who each
-          scored at least ${TRIVIA_MIN_POINTS} PPR points that week.` : ""} Your best streak in each game is saved in this browser only.
+          scored at least ${TRIVIA_MIN_POINTS} PPR points that week. Top 20 ranks every player at a position by full-PPR points through
+          the last finished week.` : ""} Your best streak (and Top 20 score) in each game is saved in this browser only.
         </AboutData>
       </header>
 
       <div className="flex items-end flex-wrap gap-x-4 gap-y-3">
         <LabeledControl label="Game"><PillGroup options={games} value={game} onChange={setGame} scroll /></LabeledControl>
-        <p className="text-sm tabular-nums pb-1.5" style={{ color: "var(--text-secondary)" }}>
-          Streak <strong style={{ color: "var(--text-primary)" }}>{streak}</strong>
-          <span style={{ color: "var(--text-muted)" }}> · Best {best[bestKey] || 0}</span>
-        </p>
+        {game !== "top20" && (
+          <p className="text-sm tabular-nums pb-1.5" style={{ color: "var(--text-secondary)" }}>
+            Streak <strong style={{ color: "var(--text-primary)" }}>{streak}</strong>
+            <span style={{ color: "var(--text-muted)" }}> · Best {best[bestKey] || 0}</span>
+          </p>
+        )}
       </div>
 
+      {game === "top20" ? <TriviaTopTwenty scores={scores} players={players} /> : (
       <section className="rounded-xl border p-4 sm:p-6 flex flex-col gap-4 w-full max-w-2xl" style={{ borderColor: "var(--border)", background: "var(--surface-2)" }}>
         <p className="text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--page-hue)" }}>{info.label}</p>
         {!question ? (
@@ -11209,7 +11214,138 @@ function TriviaRoom({ sport, rows, scores, players, valueNote }) {
           </>
         )}
       </section>
+      )}
     </div>
+  );
+}
+
+// Top 20: name the season's top scorers at a position, Sporcle style. The list
+// is season-to-date PPR from the Scoreboard through the last finished week.
+const TRIVIA_TOP_N = 20;
+const TRIVIA_TOP_POSITIONS = ["RB", "WR", "TE", "QB"].map((p) => ({ key: p, label: `${p}s` }));
+const triviaNameKey = (name) => foldName(name).replace(/\b(jr|sr|ii|iii|iv|v)\b/g, "").replace(/\s+/g, " ").trim();
+
+// Everyone at the position with points in the finished weeks, best first.
+function triviaTopList(scores, players, position) {
+  const weeks = triviaFinishedWeeks(scores);
+  const total = {};
+  for (const w of weeks) for (const [id, pts] of Object.entries(scores[w] || {})) total[id] = (total[id] || 0) + (pts || 0);
+  return (players || []).filter((p) => p.position === position && total[p.id] > 0)
+    .map((p) => ({ id: p.id, name: p.name, team: p.team || null, points: Math.round(total[p.id] * 10) / 10 }))
+    .sort((a, b) => b.points - a.points)
+    .map((p, i) => ({ ...p, rank: i + 1 }));
+}
+
+// The player a guess names: his full name (suffixes and punctuation don't
+// matter), or a last name only one of `list` has.
+function triviaMatchGuess(guess, list) {
+  const g = triviaNameKey(guess);
+  if (!g) return null;
+  const full = list.find((p) => triviaNameKey(p.name) === g);
+  if (full) return full;
+  const last = list.filter((p) => triviaNameKey(p.name).split(" ").slice(1).join(" ") === g || triviaNameKey(p.name).split(" ").pop() === g);
+  return last.length === 1 ? last[0] : null;
+}
+
+function TriviaTopTwenty({ scores, players }) {
+  const [position, setPosition] = useState("WR");
+  const [found, setFound] = useState({});
+  const [guess, setGuess] = useState("");
+  const [note, setNote] = useState(null);
+  const [gaveUp, setGaveUp] = useState(false);
+  const [showTeams, setShowTeams] = useState(false);
+  const [best, setBest] = useState(readTriviaBest);
+  const all = useMemo(() => triviaTopList(scores, players, position), [scores, players, position]);
+  const top = all.slice(0, TRIVIA_TOP_N);
+  const weeks = triviaFinishedWeeks(scores);
+  const count = top.filter((p) => found[p.id]).length;
+  const bestKey = `nfl:top20-${position}`;
+  const over = gaveUp || (top.length > 0 && count === top.length);
+
+  useEffect(() => { setFound({}); setGuess(""); setNote(null); setGaveUp(false); }, [position]);
+  const saveBest = (n) => {
+    if (n <= (best[bestKey] || 0)) return;
+    const saved = { ...best, [bestKey]: n };
+    setBest(saved);
+    try { localStorage.setItem(TRIVIA_BEST_KEY, JSON.stringify(saved)); } catch (e) {}
+  };
+
+  // A right name fills its slot as soon as it's typed; Enter explains a miss.
+  const type = (value) => {
+    setGuess(value);
+    const hit = triviaMatchGuess(value, top);
+    if (hit && !found[hit.id] && !over) {
+      setFound((f) => ({ ...f, [hit.id]: true }));
+      setGuess("");
+      setNote({ good: true, text: `${hit.name} is #${hit.rank}.` });
+      saveBest(count + 1);
+    }
+  };
+  const submit = (e) => {
+    e.preventDefault();
+    if (!guess.trim() || over) return;
+    const hit = triviaMatchGuess(guess, top);
+    const elsewhere = triviaMatchGuess(guess, all);
+    setNote(hit && found[hit.id] ? { text: `You already have ${hit.name}.` }
+      : elsewhere ? { text: `${elsewhere.name} is #${elsewhere.rank}, just outside the top ${TRIVIA_TOP_N}.` }
+      : { text: `"${guess.trim()}" isn't in the top ${TRIVIA_TOP_N} ${position}s.` });
+    setGuess("");
+  };
+  const restart = () => { setFound({}); setGuess(""); setNote(null); setGaveUp(false); };
+
+  if (weeks.length === 0) return <p className="text-sm" style={{ color: "var(--text-muted)" }}>Loading the season's scores…</p>;
+  return (
+    <section className="rounded-xl border p-4 sm:p-6 flex flex-col gap-4 w-full max-w-3xl" style={{ borderColor: "var(--border)", background: "var(--surface-2)" }}>
+      <div className="flex items-end flex-wrap gap-x-4 gap-y-3">
+        <LabeledControl label="Position"><PillGroup options={TRIVIA_TOP_POSITIONS} value={position} onChange={setPosition} /></LabeledControl>
+        <label className="flex items-center gap-2 text-sm pb-1.5" style={{ color: "var(--text-secondary)" }}>
+          <input type="checkbox" checked={showTeams} onChange={(e) => setShowTeams(e.target.checked)} /> Show teams as hints
+        </label>
+      </div>
+      <div>
+        <h3 className="text-lg sm:text-xl font-semibold" style={{ color: "var(--text-primary)" }}>
+          Name the top {TRIVIA_TOP_N} {position}s of {window.NFL_MARKET?.season || "this season"} so far
+        </h3>
+        <p className="text-xs mt-1" style={{ color: "var(--text-muted)" }}>
+          Full-PPR points through Week {weeks[weeks.length - 1]}. Type a full name, or just a last name if no one else in the top {TRIVIA_TOP_N} has it.
+        </p>
+      </div>
+
+      <form onSubmit={submit} className="flex items-center flex-wrap gap-3">
+        <input type="text" value={guess} onChange={(e) => type(e.target.value)} disabled={over} autoFocus autoComplete="off" spellCheck={false}
+          placeholder={over ? "" : `Type a ${position}…`} aria-label={`Guess a top-${TRIVIA_TOP_N} ${position}`}
+          className="rounded-md border px-3 py-2 text-sm w-60" style={inputStyle} />
+        <p className="text-sm tabular-nums" style={{ color: "var(--text-secondary)" }}>
+          <strong style={{ color: "var(--text-primary)" }}>{count}</strong> / {top.length}
+          <span style={{ color: "var(--text-muted)" }}> · Best {best[bestKey] || 0}</span>
+        </p>
+        {over ? (
+          <button type="button" onClick={restart} className="rounded-md px-4 py-2 text-sm font-semibold text-white" style={{ background: "var(--sport)" }}>Play again</button>
+        ) : (
+          <button type="button" onClick={() => setGaveUp(true)} className="rounded-md border px-3 py-2 text-sm" style={inputStyle}>Give up</button>
+        )}
+      </form>
+      <p className="text-sm min-h-5" role="status" style={{ color: (over ? count === top.length : note?.good) ? "var(--trend-up)" : "var(--text-secondary)" }}>
+        {over ? (count === top.length ? `All ${top.length}! Perfect.` : `You got ${count} of ${top.length}.`) : note?.text || ""}
+      </p>
+
+      <ol className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5">
+        {top.map((p) => {
+          const shown = found[p.id] || gaveUp;
+          return (
+            <li key={p.id} className="flex items-center gap-3 rounded-md border px-3 py-1.5 text-sm"
+              style={{ borderColor: found[p.id] ? "var(--trend-up)" : "var(--border)", background: "var(--surface-1)" }}>
+              <span className="w-6 text-right tabular-nums font-semibold" style={{ color: "var(--text-muted)" }}>{p.rank}</span>
+              <span className="flex-1 min-w-0 truncate font-medium"
+                style={{ color: found[p.id] ? "var(--text-primary)" : shown ? "var(--series-red)" : "var(--text-muted)" }}>
+                {shown ? p.name : showTeams && p.team ? p.team : "?"}
+              </span>
+              <span className="tabular-nums text-xs" style={{ color: "var(--text-muted)" }}>{p.points.toFixed(1)}</span>
+            </li>
+          );
+        })}
+      </ol>
+    </section>
   );
 }
 

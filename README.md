@@ -621,8 +621,15 @@ site's own data, so the questions change as values and scores do:
   WRs or TEs who each scored 8+ PPR points in the same finished week (never
   the newest week, which may still have games left).
 - **Name the Team** (`triviaTeamQuestion`): a top-150 player and four teams.
+- **Top 20** (football only, `TriviaTopTwenty`): a Sporcle-style grid of the
+  season's top 20 RBs, WRs, TEs or QBs by full-PPR points through the last
+  finished week (`triviaTopList`), with each slot's points shown. A name fills
+  its slot as soon as it's typed (`triviaMatchGuess`: full name, suffix
+  optional, or a last name no one else in the top 20 has); Enter on a miss
+  says whether the player is just outside the top 20. Teams can be shown as
+  hints, and Give up reveals the rest.
 
-Each game keeps a streak, and the best streak per sport and game is saved in
+Each game keeps a streak (Top 20 keeps a best score per position), saved in
 this browser (`ff-valuediff:trivia-best`).
 
 ### Trade Market (Trading Floor)

@@ -918,3 +918,22 @@ test("trivia: Who Scored More skips the newest week and small games", () => {
   assert.equal(q.answer, "p0");
   assert.equal(app.triviaPointsQuestion({ 1: scores[1] }, players), null, "one week in progress, nothing finished");
 });
+
+test("trivia Top 20: season totals through finished weeks, ranked by position", () => {
+  const players = [
+    { id: "a", name: "Amon-Ra St. Brown", position: "WR", team: "DET" },
+    { id: "b", name: "Marvin Harrison Jr.", position: "WR", team: "ARI" },
+    { id: "c", name: "A.J. Brown", position: "WR", team: "NE" },
+    { id: "d", name: "Bijan Robinson", position: "RB", team: "ATL" },
+  ];
+  const filler = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`x${i}`, 1]));
+  const scores = { 1: { ...filler, a: 20, b: 10, c: 5, d: 30 }, 2: { ...filler, a: 5, b: 25, c: 1 }, 3: { a: 99 } };
+  const list = plain(app.triviaTopList(scores, players, "WR"));
+  assert.deepEqual(list.map((p) => [p.id, p.points, p.rank]), [["b", 35, 1], ["a", 25, 2], ["c", 6, 3]], "week 3 isn't finished");
+  assert.equal(app.triviaMatchGuess("marvin harrison", list).id, "b", "suffix optional");
+  assert.equal(app.triviaMatchGuess("St Brown", list).id, "a", "multi-word last name");
+  assert.equal(app.triviaMatchGuess("aj brown", list).id, "c");
+  assert.equal(app.triviaMatchGuess("brown", list), null, "two Browns: needs the full name");
+  assert.equal(app.triviaMatchGuess("harrison", list).id, "b");
+  assert.equal(app.triviaMatchGuess("bijan robinson", list), null, "wrong position");
+});

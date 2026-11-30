@@ -937,3 +937,18 @@ test("trivia Top 20: season totals through finished weeks, ranked by position", 
   assert.equal(app.triviaMatchGuess("harrison", list).id, "b");
   assert.equal(app.triviaMatchGuess("bijan robinson", list), null, "wrong position");
 });
+
+test("trivia Top 20: past seasons file has 20+ ranked players per position", () => {
+  const fs = require("fs");
+  const sandbox = { window: {} };
+  require("vm").runInNewContext(fs.readFileSync(require("path").join(__dirname, "..", "data/nfl-seasons.js"), "utf8"), sandbox);
+  const data = sandbox.window.NFL_SEASONS;
+  assert.ok(Object.keys(data.seasons).length >= 10);
+  for (const [season, byPos] of Object.entries(data.seasons)) {
+    for (const pos of ["QB", "RB", "WR", "TE"]) {
+      const list = plain(app.triviaPastList(data, season, pos));
+      assert.ok(list.length >= 20, `${season} ${pos}`);
+      assert.ok(list.every((p, i) => p.rank === i + 1 && p.name && (i === 0 || p.points <= list[i - 1].points)), `${season} ${pos} ranked`);
+    }
+  }
+});

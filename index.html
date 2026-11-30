@@ -11225,6 +11225,15 @@ const TRIVIA_TOP_N = 20;
 const TRIVIA_TOP_POSITIONS = ["RB", "WR", "TE", "QB"].map((p) => ({ key: p, label: `${p}s` }));
 const triviaNameKey = (name) => foldName(name).replace(/\b(jr|sr|ii|iii|iv|v)\b/g, "").replace(/\s+/g, " ").trim();
 
+// Past seasons (data/nfl-seasons.js, by scripts/refresh-seasons.js): the top 30
+// at each position as [name, team, points], best first.
+const loadNflSeasons = () => loadDataScript("data/nfl-seasons.js", "NFL_SEASONS");
+const TRIVIA_THIS_SEASON = "now";
+function triviaPastList(data, season, position) {
+  return (data?.seasons?.[season]?.[position] || []).map(([name, team, points], i) =>
+    ({ id: `${season}-${position}-${i}`, name, team, points, rank: i + 1 }));
+}
+
 // Everyone at the position with points in the finished weeks, best first.
 function triviaTopList(scores, players, position) {
   const weeks = triviaFinishedWeeks(scores);
@@ -11249,20 +11258,26 @@ function triviaMatchGuess(guess, list) {
 
 function TriviaTopTwenty({ scores, players }) {
   const [position, setPosition] = useState("WR");
+  const [season, setSeason] = useState(TRIVIA_THIS_SEASON);
   const [found, setFound] = useState({});
   const [guess, setGuess] = useState("");
   const [note, setNote] = useState(null);
   const [gaveUp, setGaveUp] = useState(false);
   const [showTeams, setShowTeams] = useState(false);
   const [best, setBest] = useState(readTriviaBest);
-  const all = useMemo(() => triviaTopList(scores, players, position), [scores, players, position]);
+  const past = useDataFile(loadNflSeasons, true);
+  const current = season === TRIVIA_THIS_SEASON;
+  const thisYear = window.NFL_MARKET?.season || "This season";
+  const seasonOptions = [TRIVIA_THIS_SEASON, ...Object.keys(past?.seasons || {}).sort((a, b) => b - a)];
+  const all = useMemo(() => (current ? triviaTopList(scores, players, position) : triviaPastList(past, season, position)),
+    [current, scores, players, position, past, season]);
   const top = all.slice(0, TRIVIA_TOP_N);
   const weeks = triviaFinishedWeeks(scores);
   const count = top.filter((p) => found[p.id]).length;
-  const bestKey = `nfl:top20-${position}`;
+  const bestKey = `nfl:top20-${current ? "now" : season}-${position}`;
   const over = gaveUp || (top.length > 0 && count === top.length);
 
-  useEffect(() => { setFound({}); setGuess(""); setNote(null); setGaveUp(false); }, [position]);
+  useEffect(() => { setFound({}); setGuess(""); setNote(null); setGaveUp(false); }, [position, season]);
   const saveBest = (n) => {
     if (n <= (best[bestKey] || 0)) return;
     const saved = { ...best, [bestKey]: n };
@@ -11293,10 +11308,16 @@ function TriviaTopTwenty({ scores, players }) {
   };
   const restart = () => { setFound({}); setGuess(""); setNote(null); setGaveUp(false); };
 
-  if (weeks.length === 0) return <p className="text-sm" style={{ color: "var(--text-muted)" }}>Loading the season's scores…</p>;
+  const loading = current ? weeks.length === 0 : top.length === 0;
   return (
     <section className="rounded-xl border p-4 sm:p-6 flex flex-col gap-4 w-full max-w-3xl" style={{ borderColor: "var(--border)", background: "var(--surface-2)" }}>
       <div className="flex items-end flex-wrap gap-x-4 gap-y-3">
+        <LabeledControl label="Season">
+          <select value={season} onChange={(e) => setSeason(e.target.value)} aria-label="Season"
+            className="rounded-md border px-3 py-1.5 text-sm" style={inputStyle}>
+            {seasonOptions.map((s) => <option key={s} value={s}>{s === TRIVIA_THIS_SEASON ? `${thisYear} (so far)` : s}</option>)}
+          </select>
+        </LabeledControl>
         <LabeledControl label="Position"><PillGroup options={TRIVIA_TOP_POSITIONS} value={position} onChange={setPosition} /></LabeledControl>
         <label className="flex items-center gap-2 text-sm pb-1.5" style={{ color: "var(--text-secondary)" }}>
           <input type="checkbox" checked={showTeams} onChange={(e) => setShowTeams(e.target.checked)} /> Show teams as hints
@@ -11304,12 +11325,14 @@ function TriviaTopTwenty({ scores, players }) {
       </div>
       <div>
         <h3 className="text-lg sm:text-xl font-semibold" style={{ color: "var(--text-primary)" }}>
-          Name the top {TRIVIA_TOP_N} {position}s of {window.NFL_MARKET?.season || "this season"} so far
+          Name the top {TRIVIA_TOP_N} {position}s of {current ? `${thisYear} so far` : season}
         </h3>
         <p className="text-xs mt-1" style={{ color: "var(--text-muted)" }}>
-          Full-PPR points through Week {weeks[weeks.length - 1]}. Type a full name, or just a last name if no one else in the top {TRIVIA_TOP_N} has it.
+          {current ? (weeks.length ? `Full-PPR points through Week ${weeks[weeks.length - 1]}.` : "Full-PPR points.") : "Full-PPR points, regular season, with that season's teams."}
+          {" "}Type a full name, or just a last name if no one else in the top {TRIVIA_TOP_N} has it.
         </p>
       </div>
+      {loading ? <p className="text-sm" style={{ color: "var(--text-muted)" }}>Loading the season's scores…</p> : (<>
 
       <form onSubmit={submit} className="flex items-center flex-wrap gap-3">
         <input type="text" value={guess} onChange={(e) => type(e.target.value)} disabled={over} autoFocus autoComplete="off" spellCheck={false}
@@ -11345,6 +11368,7 @@ function TriviaTopTwenty({ scores, players }) {
           );
         })}
       </ol>
+      </>)}
     </section>
   );
 }

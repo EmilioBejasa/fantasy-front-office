@@ -952,3 +952,26 @@ test("trivia Top 20: past seasons file has 20+ ranked players per position", () 
     }
   }
 });
+
+test("trivia Daily Grid: every prompt is complete, sized, and the day's pick is fixed", () => {
+  const fs = require("fs");
+  const sandbox = { window: {} };
+  require("vm").runInNewContext(fs.readFileSync(require("path").join(__dirname, "..", "data/nfl-seasons.js"), "utf8"), sandbox);
+  const data = sandbox.window.NFL_SEASONS;
+  const prompts = plain(app.triviaGridPrompts(data));
+  assert.ok(prompts.length >= 60, `only ${prompts.length} prompts`);
+  assert.equal(new Set(prompts.map((p) => p.id)).size, prompts.length, "ids are unique");
+  for (const p of prompts) {
+    assert.ok(p.answers.length >= 6 && p.answers.length <= 25, p.id);
+    assert.equal(new Set(p.answers.map((a) => a.name)).size, p.answers.length, `${p.id} has no duplicates`);
+  }
+  // A single-season cutoff lists exactly the players over it.
+  const one = prompts.find((p) => p.id.startsWith("season-"));
+  const [, y, pos, cut] = one.id.split("-");
+  assert.equal(one.answers.length, data.seasons[y][pos].filter((r) => r[2] >= Number(cut)).length);
+  // Same day, same grid; consecutive days differ.
+  const a = app.triviaDailyPrompt(prompts, "2026-11-30"), b = app.triviaDailyPrompt(prompts, "2026-11-30");
+  assert.equal(a.id, b.id);
+  assert.notEqual(app.triviaDailyPrompt(prompts, "2026-12-01").id, a.id);
+  assert.equal(app.triviaToday(new Date("2026-12-01T03:00:00Z")), "2026-11-30", "midnight ET turnover");
+});

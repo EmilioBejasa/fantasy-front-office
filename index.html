@@ -11017,6 +11017,7 @@ const TRIVIA_MIN_POINTS = 8;  // Who Scored More only asks about real performanc
 const TRIVIA_POINTS_POSITIONS = new Set(["QB", "RB", "WR", "TE"]); // kickers and defenses are guesswork
 const TRIVIA_GAMES = {
   nfl: [
+    { key: "daily", label: "Daily Grid" },
     { key: "value", label: "Higher or Lower" },
     { key: "points", label: "Who Scored More" },
     { key: "team", label: "Name the Team" },
@@ -11149,11 +11150,11 @@ function TriviaRoom({ sport, rows, scores, players, valueNote }) {
       <header>
         <h2 className="text-2xl sm:text-3xl font-bold tracking-tight" style={{ color: "var(--text-primary)" }}>Fantasy Trivia</h2>
         <p className="text-sm mt-1" style={{ color: "var(--text-secondary)" }}>
-          Quick games from the site's own data, so the answers move with the market and the scores. How long a streak can you build?
+          {sport === "nfl" ? "A new Daily Grid every day, plus quick games from the site's own data." : "Quick games from the site's own data, so the answers move with the market."} How long a streak can you build?
         </p>
         <AboutData>
           Higher or Lower and Name the Team use the top {TRIVIA_POOL} players by value{valueNote ? ` (${valueNote})` : ""}, with
-          today's teams.{sport === "nfl" ? ` Who Scored More picks a finished week from the Scoreboard and two QBs, RBs, WRs or TEs who each
+          today's teams.{sport === "nfl" ? ` The Daily Grid is one prompt a day, the same for everyone, from full-PPR regular-season totals since 2015; it turns over at midnight ET and your progress on it is saved in this browser. Who Scored More picks a finished week from the Scoreboard and two QBs, RBs, WRs or TEs who each
           scored at least ${TRIVIA_MIN_POINTS} PPR points that week. Top 20 ranks every player at a position by full-PPR points through
           the last finished week.` : ""} Your best streak (and Top 20 score) in each game is saved in this browser only.
         </AboutData>
@@ -11161,7 +11162,7 @@ function TriviaRoom({ sport, rows, scores, players, valueNote }) {
 
       <div className="flex items-end flex-wrap gap-x-4 gap-y-3">
         <LabeledControl label="Game"><PillGroup options={games} value={game} onChange={setGame} scroll /></LabeledControl>
-        {game !== "top20" && (
+        {game !== "top20" && game !== "daily" && (
           <p className="text-sm tabular-nums pb-1.5" style={{ color: "var(--text-secondary)" }}>
             Streak <strong style={{ color: "var(--text-primary)" }}>{streak}</strong>
             <span style={{ color: "var(--text-muted)" }}> · Best {best[bestKey] || 0}</span>
@@ -11169,7 +11170,7 @@ function TriviaRoom({ sport, rows, scores, players, valueNote }) {
         )}
       </div>
 
-      {game === "top20" ? <TriviaTopTwenty scores={scores} players={players} /> : (
+      {game === "daily" ? <TriviaDailyGrid /> : game === "top20" ? <TriviaTopTwenty scores={scores} players={players} /> : (
       <section className="rounded-xl border p-4 sm:p-6 flex flex-col gap-4 w-full max-w-2xl" style={{ borderColor: "var(--border)", background: "var(--surface-2)" }}>
         <p className="text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--page-hue)" }}>{info.label}</p>
         {!question ? (
@@ -11365,6 +11366,227 @@ function TriviaTopTwenty({ scores, players }) {
         })}
       </ol>
       </>)}
+    </section>
+  );
+}
+
+// Daily Grid: one prompt a day, the same for everyone ("name every WR with 250+
+// PPR points in 2021"), built from the past seasons in data/nfl-seasons.js. The
+// file keeps each season's top 30 at a position, so a prompt is only made when
+// its cutoff clears the #30 player everywhere it looks: every answer is listed.
+const TRIVIA_DAILY_KEY = "ff-valuediff:daily-grid";
+const TRIVIA_GRID_MIN = 6, TRIVIA_GRID_MAX = 25;
+const TRIVIA_GRID_POSITIONS = ["QB", "RB", "WR", "TE"];
+const TRIVIA_TEAM_NOW = { SD: "LAC", OAK: "LV", STL: "LAR", LA: "LAR" }; // moved franchises count as one
+
+function triviaSeeded(seed) { // mulberry32: the same seed gives the same shuffle on every device
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// Every prompt the past seasons can answer completely, in a fixed order.
+function triviaGridPrompts(data) {
+  const seasons = Object.keys(data?.seasons || {}).sort();
+  if (!seasons.length) return [];
+  const first = seasons[0], last = seasons[seasons.length - 1];
+  const list = (y, pos) => data.seasons[y]?.[pos] || [];
+  // A cutoff is complete for a season when the list isn't full or its last player is under it.
+  const complete = (y, pos, cut) => list(y, pos).length < 30 || list(y, pos)[list(y, pos).length - 1][2] < cut;
+  const out = [];
+  const add = (id, title, answers) => {
+    const seen = new Map();
+    for (const a of answers) {
+      const key = triviaNameKey(a.name);
+      if (seen.has(key)) seen.get(key).details.push(a.detail);
+      else seen.set(key, { name: a.name, details: [a.detail] });
+    }
+    const rows = [...seen.values()].map((a) => ({ name: a.name, detail: a.details.join(", ") }));
+    if (rows.length >= TRIVIA_GRID_MIN && rows.length <= TRIVIA_GRID_MAX) out.push({ id, title, answers: rows });
+  };
+
+  // One season, one position, one cutoff.
+  for (const y of seasons) for (const pos of TRIVIA_GRID_POSITIONS) {
+    for (let cut = 100; cut <= 450; cut += 50) {
+      if (!complete(y, pos, cut)) continue;
+      const hits = list(y, pos).filter((r) => r[2] >= cut);
+      if (hits.length < 8 || hits.length > 16) continue;
+      add(`season-${y}-${pos}-${cut}`, `Every ${pos} with ${cut}+ PPR points in ${y}`,
+        hits.map(([name, team, pts]) => ({ name, detail: `${team || "FA"} · ${pts.toFixed(1)}` })));
+    }
+  }
+  // A big season at any point since the first season on file.
+  for (const pos of TRIVIA_GRID_POSITIONS) for (let cut = 200; cut <= 450; cut += 25) {
+    if (!seasons.every((y) => complete(y, pos, cut))) continue;
+    add(`career-${pos}-${cut}`, `Every ${pos} with a ${cut}+ PPR point season, ${first}–${last}`,
+      seasons.flatMap((y) => list(y, pos).filter((r) => r[2] >= cut).map(([name, , pts]) => ({ name, detail: `${y} (${pts.toFixed(1)})` }))));
+  }
+  // Season-ending finishes: #1 overall, or a top 3.
+  for (const pos of TRIVIA_GRID_POSITIONS) for (const n of [1, 3]) {
+    add(`finish-${pos}-${n}`, n === 1 ? `Every ${pos}1 (most PPR points at the position), ${first}–${last}` : `Every player with a top-${n} ${pos} finish, ${first}–${last}`,
+      seasons.flatMap((y) => list(y, pos).slice(0, n).map(([name], i) => ({ name, detail: `${y} ${pos}${i + 1}` }))));
+  }
+  // Back-to-back top-12 finishes.
+  for (let i = 1; i < seasons.length; i++) for (const pos of TRIVIA_GRID_POSITIONS) {
+    const a = seasons[i - 1], b = seasons[i];
+    const before = new Map(list(a, pos).slice(0, 12).map(([name], k) => [triviaNameKey(name), k + 1]));
+    add(`repeat-${b}-${pos}`, `Every ${pos} who finished top 12 in both ${a} and ${b}`,
+      list(b, pos).slice(0, 12).flatMap(([name], k) => (before.has(triviaNameKey(name)) ? [{ name, detail: `${pos}${before.get(triviaNameKey(name))} → ${pos}${k + 1}` }] : [])));
+  }
+  // One franchise: every 225+ point season by a QB, RB, WR or TE (225 clears every #30 on file).
+  const cut = 225;
+  if (seasons.every((y) => TRIVIA_GRID_POSITIONS.every((pos) => complete(y, pos, cut)))) {
+    const teams = new Map();
+    for (const y of seasons) for (const pos of TRIVIA_GRID_POSITIONS) for (const [name, team, pts] of list(y, pos)) {
+      if (!team || pts < cut) continue;
+      const t = TRIVIA_TEAM_NOW[team] || team;
+      if (!teams.has(t)) teams.set(t, []);
+      teams.get(t).push({ name, detail: `${y} ${pos} (${pts.toFixed(1)})` });
+    }
+    for (const t of [...teams.keys()].sort()) add(`team-${t}`, `Every ${t} player with a ${cut}+ PPR point season, ${first}–${last}`, teams.get(t));
+  }
+  return out;
+}
+
+// Today in Eastern time (the grid turns over at midnight ET), and its day number.
+function triviaToday(now = new Date()) {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(now);
+}
+const triviaDayNumber = (date) => Math.floor(Date.parse(`${date}T00:00:00Z`) / 86400000);
+
+// The day's prompt: a fixed shuffle of every prompt, walked one a day, so
+// nothing repeats until the whole list has been used.
+function triviaDailyPrompt(prompts, date) {
+  if (!prompts.length) return null;
+  const order = triviaShuffle(prompts, triviaSeeded(20151)); // prompts are in a fixed order, so this is too
+  const n = triviaDayNumber(date);
+  return order[((n % order.length) + order.length) % order.length];
+}
+
+function readTriviaDaily() {
+  try { return JSON.parse(localStorage.getItem(TRIVIA_DAILY_KEY)) || {}; } catch (e) { return {}; }
+}
+
+function TriviaDailyGrid() {
+  const data = useDataFile(loadNflSeasons, true);
+  const prompts = useMemo(() => triviaGridPrompts(data), [data]);
+  const today = triviaToday();
+  const [practice, setPractice] = useState(null); // a random prompt, played outside the daily
+  const [saved, setSaved] = useState(readTriviaDaily);
+  const daily = triviaDailyPrompt(prompts, today);
+  const grid = practice || daily;
+  const fresh = { found: [], misses: 0, done: false };
+  const [play, setPlay] = useState(fresh);
+  const [guess, setGuess] = useState("");
+  const [note, setNote] = useState(null);
+  const [copied, setCopied] = useState(false);
+
+  // The daily picks up where this browser left it today; practice starts clean.
+  useEffect(() => {
+    setPlay(practice ? fresh : (saved[today]?.id === daily?.id && saved[today]) || fresh);
+    setGuess(""); setNote(null); setCopied(false);
+  }, [practice, daily?.id]);
+
+  const keep = (next) => {
+    setPlay(next);
+    if (practice) return;
+    const all = { ...readTriviaDaily(), [today]: { ...next, id: daily.id } };
+    for (const d of Object.keys(all)) if (triviaDayNumber(d) < triviaDayNumber(today) - 60) delete all[d];
+    setSaved(all);
+    try { localStorage.setItem(TRIVIA_DAILY_KEY, JSON.stringify(all)); } catch (e) {}
+  };
+
+  if (!grid) {
+    return <p className="text-sm" style={{ color: "var(--text-muted)" }}>Loading today's grid…</p>;
+  }
+  const answers = grid.answers;
+  const found = new Set(play.found);
+  const count = answers.filter((a) => found.has(a.name)).length;
+  const over = play.done || count === answers.length;
+  const perfect = count === answers.length;
+
+  const type = (value) => {
+    setGuess(value);
+    const hit = triviaMatchGuess(value, answers);
+    if (hit && !found.has(hit.name) && !over) {
+      const next = { ...play, found: [...play.found, hit.name] };
+      keep({ ...next, done: next.found.length === answers.length });
+      setGuess("");
+      setNote({ good: true, text: `${hit.name}: ${hit.detail}` });
+    }
+  };
+  const submit = (e) => {
+    e.preventDefault();
+    if (!guess.trim() || over) return;
+    const hit = triviaMatchGuess(guess, answers);
+    if (hit && found.has(hit.name)) setNote({ text: `You already have ${hit.name}.` });
+    else { keep({ ...play, misses: play.misses + 1 }); setNote({ bad: true, text: `"${guess.trim()}" isn't on the list.` }); }
+    setGuess("");
+  };
+  const share = () => {
+    const squares = answers.map((a) => (found.has(a.name) ? "🟩" : "⬛")).join("");
+    const text = `Break Room Daily Grid ${today}\n${grid.title}\n${count}/${answers.length} · ${play.misses} miss${play.misses === 1 ? "" : "es"}\n${squares}`;
+    try { navigator.clipboard.writeText(text).then(() => setCopied(true), () => {}); } catch (e) {}
+  };
+  const newPractice = () => {
+    const pool = prompts.filter((p) => p.id !== daily?.id && p.id !== practice?.id);
+    setPractice(triviaPick(pool, Math.random));
+  };
+  const dateLabel = new Date(`${today}T12:00:00Z`).toLocaleDateString("en-US", { month: "long", day: "numeric", timeZone: "UTC" });
+
+  return (
+    <section className="rounded-xl border p-4 sm:p-6 flex flex-col gap-4 w-full max-w-3xl" style={{ borderColor: "var(--border)", background: "var(--surface-2)" }}>
+      <div className="flex items-center justify-between flex-wrap gap-2">
+        <p className="text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--page-hue)" }}>
+          {practice ? "Practice grid" : `Daily Grid · ${dateLabel}`}
+        </p>
+        {practice ? (
+          <button type="button" onClick={() => setPractice(null)} className="text-xs underline" style={{ color: "var(--text-secondary)" }}>Back to today's grid</button>
+        ) : (
+          <p className="text-xs" style={{ color: "var(--text-muted)" }}>New grid every day at midnight ET</p>
+        )}
+      </div>
+      <div>
+        <h3 className="text-lg sm:text-2xl font-bold" style={{ color: "var(--text-primary)" }}>{grid.title}</h3>
+        <p className="text-xs mt-1" style={{ color: "var(--text-muted)" }}>
+          Full-PPR points, regular season. Name all {answers.length}: a full name, or a last name no one else on the list has.
+        </p>
+      </div>
+
+      <form onSubmit={submit} className="flex items-center flex-wrap gap-3">
+        <input type="text" value={guess} onChange={(e) => type(e.target.value)} disabled={over} autoFocus autoComplete="off" spellCheck={false}
+          placeholder={over ? "" : "Type a player…"} aria-label="Guess a player"
+          className="rounded-md border px-3 py-2 text-sm w-60" style={inputStyle} />
+        <p className="text-sm tabular-nums" style={{ color: "var(--text-secondary)" }}>
+          <strong style={{ color: "var(--text-primary)" }}>{count}</strong> / {answers.length}
+          <span style={{ color: "var(--text-muted)" }}> · {play.misses} miss{play.misses === 1 ? "" : "es"}</span>
+        </p>
+        {!over && <button type="button" onClick={() => keep({ ...play, done: true })} className="rounded-md border px-3 py-2 text-sm" style={inputStyle}>Give up</button>}
+        {over && !practice && <button type="button" onClick={share} className="rounded-md px-4 py-2 text-sm font-semibold text-white" style={{ background: "var(--sport)" }}>{copied ? "Copied!" : "Share result"}</button>}
+        {over && <button type="button" onClick={newPractice} className="rounded-md border px-3 py-2 text-sm" style={inputStyle}>{practice ? "Another practice grid" : "Practice grid"}</button>}
+      </form>
+      <p className="text-sm min-h-5" role="status" style={{ color: (over ? perfect : note?.good) ? "var(--trend-up)" : note?.bad && !over ? "var(--series-red)" : "var(--text-secondary)" }}>
+        {over ? (perfect ? `All ${answers.length}! Perfect grid.` : `You got ${count} of ${answers.length}.`) + (practice ? "" : " Come back tomorrow for a new grid.") : note?.text || ""}
+      </p>
+
+      <ol className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+        {answers.map((a, i) => {
+          const got = found.has(a.name), shown = got || over;
+          return (
+            <li key={a.name} className="rounded-lg border px-3 py-2 text-sm flex flex-col justify-center min-h-14"
+              style={{ borderColor: got ? "var(--trend-up)" : "var(--border)", background: got ? "color-mix(in srgb, var(--trend-up) 12%, var(--surface-1))" : "var(--surface-1)" }}>
+              <span className="font-semibold truncate" style={{ color: got ? "var(--text-primary)" : shown ? "var(--series-red)" : "var(--text-muted)" }}>
+                {shown ? a.name : "?"}
+              </span>
+              {shown && <span className="text-xs truncate" title={a.detail} style={{ color: "var(--text-muted)" }}>{a.detail}</span>}
+            </li>
+          );
+        })}
+      </ol>
     </section>
   );
 }

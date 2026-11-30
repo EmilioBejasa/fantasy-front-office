@@ -614,6 +614,18 @@ ahead or behind on average. The tests keep it that way.
 `#/trivia` and `#/nba/trivia` (`TriviaRoom`) are quick games made from the
 site's own data, so the questions change as values and scores do:
 
+- **Daily Grid** (football only, the default game, `TriviaDailyGrid`): one
+  prompt a day, the same for everyone, such as "Every RB with 250+ PPR points
+  in 2024", "Every TE with a top-3 finish, 2015–2025", "Every QB who finished
+  top 12 in both 2023 and 2024" or "Every KC player with a 225+ PPR point
+  season". `triviaGridPrompts` builds every prompt `data/nfl-seasons.js` can
+  answer completely (a cutoff must clear each season's #30, since the file
+  keeps the top 30) with 6–25 answers. `triviaDailyPrompt` walks a fixed
+  shuffle of them one per day, so nothing repeats until the list runs out. The
+  grid turns over at midnight ET (`triviaToday`). Players type names, with no
+  hints: a slot shows only "?" until it's found. Misses are counted, and today's
+  progress is saved in this browser (`ff-valuediff:daily-grid`). A finished grid can be shared as text,
+  and there's a random practice grid after the daily.
 - **Higher or Lower** (`triviaValueQuestion`): which of two players is worth
   more, from the top 150 by value (football in your league settings,
   basketball in the Trading Floor's format), at least 5% apart.

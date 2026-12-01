@@ -11018,6 +11018,7 @@ const TRIVIA_POINTS_POSITIONS = new Set(["QB", "RB", "WR", "TE"]); // kickers an
 const TRIVIA_GAMES = {
   nfl: [
     { key: "daily", label: "Daily Grid" },
+    { key: "whoami", label: "Who Am I?" },
     { key: "value", label: "Higher or Lower" },
     { key: "points", label: "Who Scored More" },
     { key: "team", label: "Name the Team" },
@@ -11154,7 +11155,8 @@ function TriviaRoom({ sport, rows, scores, players, valueNote }) {
         </p>
         <AboutData>
           Higher or Lower and Name the Team use the top {TRIVIA_POOL} players by value{valueNote ? ` (${valueNote})` : ""}, with
-          today's teams.{sport === "nfl" ? ` The Daily Grid is one prompt a day, the same for everyone, from full-PPR regular-season totals since 2015; it turns over at midnight ET and your progress on it is saved in this browser. Who Scored More picks a finished week from the Scoreboard and two QBs, RBs, WRs or TEs who each
+          today's teams.{sport === "nfl" ? ` The Daily Grid is one prompt a day, the same for everyone, from full-PPR regular-season totals since 2015; it turns over at midnight ET and your progress on it is saved in this browser. Who Am I? is one mystery player a day from the same seasons:
+          anyone with ${TRIVIA_WHO_MIN_SEASONS}+ top-30 seasons and ${TRIVIA_WHO_MIN_TOPS}+ top-${TRIVIA_WHO_TOP} finishes, with college from Sleeper. Who Scored More picks a finished week from the Scoreboard and two QBs, RBs, WRs or TEs who each
           scored at least ${TRIVIA_MIN_POINTS} PPR points that week. Top 20 ranks every player at a position by full-PPR points through
           the last finished week.` : ""} Your best streak (and Top 20 score) in each game is saved in this browser only.
         </AboutData>
@@ -11162,7 +11164,7 @@ function TriviaRoom({ sport, rows, scores, players, valueNote }) {
 
       <div className="flex items-end flex-wrap gap-x-4 gap-y-3">
         <LabeledControl label="Game"><PillGroup options={games} value={game} onChange={setGame} scroll /></LabeledControl>
-        {game !== "top20" && game !== "daily" && (
+        {game !== "top20" && game !== "daily" && game !== "whoami" && (
           <p className="text-sm tabular-nums pb-1.5" style={{ color: "var(--text-secondary)" }}>
             Streak <strong style={{ color: "var(--text-primary)" }}>{streak}</strong>
             <span style={{ color: "var(--text-muted)" }}> · Best {best[bestKey] || 0}</span>
@@ -11170,7 +11172,7 @@ function TriviaRoom({ sport, rows, scores, players, valueNote }) {
         )}
       </div>
 
-      {game === "daily" ? <TriviaDailyGrid /> : game === "top20" ? <TriviaTopTwenty scores={scores} players={players} /> : (
+      {game === "daily" ? <TriviaDailyGrid /> : game === "whoami" ? <TriviaWhoAmI /> : game === "top20" ? <TriviaTopTwenty scores={scores} players={players} /> : (
       <section className="rounded-xl border p-4 sm:p-6 flex flex-col gap-4 w-full max-w-2xl" style={{ borderColor: "var(--border)", background: "var(--surface-2)" }}>
         <p className="text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--page-hue)" }}>{info.label}</p>
         {!question ? (
@@ -11587,6 +11589,212 @@ function TriviaDailyGrid() {
           );
         })}
       </ol>
+    </section>
+  );
+}
+
+// Who Am I?: one mystery player a day, the same for everyone, from the past
+// seasons in data/nfl-seasons.js. The first clue is vague. Each miss (or skip)
+// unlocks the next one, and the last clue is his initials. The pool is
+// everyone with 3+ top-30 seasons and 2+ top-12s, so the answer is someone a
+// fantasy player has heard of. A player listed at two positions in one season
+// (a WR Sleeper now calls a TE) counts that season once, at the first position. College comes from Sleeper's player
+// map when it's loaded; the answer never depends on it.
+const TRIVIA_WHO_KEY = "ff-valuediff:who-am-i";
+const TRIVIA_WHO_GUESSES = 6;
+const TRIVIA_WHO_MIN_SEASONS = 3, TRIVIA_WHO_TOP = 12, TRIVIA_WHO_MIN_TOPS = 2;
+
+// Every candidate, in a fixed order: { key, name, position, seasons: [{ year, position, rank, team, points }] }.
+function triviaWhoPool(data) {
+  const byKey = new Map();
+  for (const y of Object.keys(data?.seasons || {}).sort()) for (const pos of TRIVIA_GRID_POSITIONS) {
+    (data.seasons[y][pos] || []).forEach(([name, team, points], i) => {
+      const key = triviaNameKey(name);
+      if (!byKey.has(key)) byKey.set(key, { key, name, seasons: [] });
+      if (byKey.get(key).seasons.some((s) => s.year === Number(y))) return;
+      byKey.get(key).seasons.push({ year: Number(y), position: pos, rank: i + 1, team: team || null, points });
+    });
+  }
+  const out = [];
+  for (const p of byKey.values()) {
+    if (p.seasons.length < TRIVIA_WHO_MIN_SEASONS || p.seasons.filter((s) => s.rank <= TRIVIA_WHO_TOP).length < TRIVIA_WHO_MIN_TOPS) continue;
+    const counts = {};
+    for (const s of p.seasons) counts[s.position] = (counts[s.position] || 0) + 1;
+    const position = Object.keys(counts).sort((a, b) => counts[b] - counts[a])[0];
+    out.push({ ...p, position });
+  }
+  return out.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+}
+
+// "NYG 2015–2018, CLE 2019": each team he had a top-30 season with, in order.
+function triviaWhoTeams(seasons) {
+  const spans = [];
+  for (const s of seasons) {
+    const team = s.team || "FA";
+    const last = spans[spans.length - 1];
+    if (last && last.team === team) last.to = s.year;
+    else spans.push({ team, from: s.year, to: s.year });
+  }
+  return spans.map((t) => `${t.team} ${t.from === t.to ? t.from : `${t.from}–${t.to}`}`).join(", ");
+}
+
+// The six clues, vaguest first. `college` is optional.
+function triviaWhoClues(p, college) {
+  const s = p.seasons;
+  const best = s.reduce((a, b) => (b.points > a.points ? b : a));
+  const topYears = s.filter((x) => x.rank <= TRIVIA_WHO_TOP).map((x) => x.year);
+  const total = s.reduce((sum, x) => sum + x.points, 0);
+  const initials = p.name.replace(/\b(Jr|Sr|II|III|IV|V)\.?$/, "").trim().split(/\s+/).map((w) => `${w[0]}.`).join(" ");
+  return [
+    { label: "Position", text: `${p.position}, with ${s.length} top-30 seasons between ${s[0].year} and ${s[s.length - 1].year}` },
+    { label: "Best season", text: `${best.position}${best.rank} in ${best.year}, with ${best.points.toFixed(1)} PPR points` },
+    { label: `Top-${TRIVIA_WHO_TOP} finishes`, text: `${topYears.length} (${topYears.join(", ")})` },
+    college ? { label: "College", text: college } : { label: "Points", text: `${Math.round(total).toLocaleString()} PPR points across those seasons` },
+    { label: "Teams", text: triviaWhoTeams(s) },
+    { label: "Initials", text: initials },
+  ];
+}
+
+// The day's player: a fixed shuffle of the pool, walked one a day.
+function triviaWhoDaily(pool, date) {
+  if (!pool.length) return null;
+  const order = triviaShuffle(pool, triviaSeeded(1999));
+  const n = triviaDayNumber(date);
+  return order[((n % order.length) + order.length) % order.length];
+}
+
+// A guess is "right", "wrong" (a real player, not him) or "unknown" (no such
+// name, so it doesn't cost a guess). `known` is every name a guess can match.
+function triviaWhoCheck(guess, answer, known) {
+  const g = triviaNameKey(guess);
+  if (!g) return { result: "unknown" };
+  if (g === answer.key) return { result: "right", name: answer.name };
+  const hit = triviaMatchGuess(guess, known);
+  if (!hit) return { result: "unknown" };
+  return triviaNameKey(hit.name) === answer.key ? { result: "right", name: answer.name } : { result: "wrong", name: hit.name };
+}
+
+function readTriviaWho() {
+  try { return JSON.parse(localStorage.getItem(TRIVIA_WHO_KEY)) || {}; } catch (e) { return {}; }
+}
+
+function TriviaWhoAmI() {
+  const data = useDataFile(loadNflSeasons, true);
+  const players = useDataFile(fetchSleeperPlayerMap, true);
+  const pool = useMemo(() => triviaWhoPool(data), [data]);
+  // Every name a guess can be: anyone in the past seasons or Sleeper's map.
+  const known = useMemo(() => {
+    const seen = new Map();
+    for (const y of Object.values(data?.seasons || {})) for (const rows of Object.values(y)) for (const [name] of rows) seen.set(triviaNameKey(name), { name });
+    for (const p of Object.values(players || {})) if (p?.name && !seen.has(triviaNameKey(p.name))) seen.set(triviaNameKey(p.name), { name: p.name });
+    return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name));
+  }, [data, players]);
+  const today = triviaToday();
+  const [practice, setPractice] = useState(null);
+  const [saved, setSaved] = useState(readTriviaWho);
+  const daily = triviaWhoDaily(pool, today);
+  const answer = practice || daily;
+  const fresh = { guesses: [], won: false };
+  const [play, setPlay] = useState(fresh);
+  const [guess, setGuess] = useState("");
+  const [note, setNote] = useState(null);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    setPlay(practice ? fresh : (saved[today]?.key === daily?.key && saved[today]) || fresh);
+    setGuess(""); setNote(null); setCopied(false);
+  }, [practice, daily?.key]);
+
+  const college = useMemo(() => {
+    if (!answer || !players) return null;
+    const hits = Object.values(players).filter((p) => p?.name && triviaNameKey(p.name) === answer.key && p.college);
+    return hits.length === 1 ? hits[0].college : null;
+  }, [answer, players]);
+
+  if (!answer) return <p className="text-sm" style={{ color: "var(--text-muted)" }}>Loading today's player…</p>;
+
+  const clues = triviaWhoClues(answer, college);
+  const misses = play.guesses.filter((g) => g !== true).length;
+  const over = play.won || misses >= TRIVIA_WHO_GUESSES;
+  const shown = over ? clues.length : Math.min(misses + 1, clues.length);
+
+  const keep = (next) => {
+    setPlay(next);
+    if (practice) return;
+    const all = { ...readTriviaWho(), [today]: { ...next, key: daily.key } };
+    for (const d of Object.keys(all)) if (triviaDayNumber(d) < triviaDayNumber(today) - 60) delete all[d];
+    setSaved(all);
+    try { localStorage.setItem(TRIVIA_WHO_KEY, JSON.stringify(all)); } catch (e) {}
+  };
+  const submit = (e) => {
+    e.preventDefault();
+    if (!guess.trim() || over) return;
+    const r = triviaWhoCheck(guess, answer, known);
+    if (r.result === "unknown") { setNote({ text: `No player named "${guess.trim()}" on file. Check the spelling.` }); return; }
+    if (r.result === "wrong" && play.guesses.includes(r.name)) { setNote({ text: `You already guessed ${r.name}.` }); setGuess(""); return; }
+    keep(r.result === "right" ? { guesses: [...play.guesses, true], won: true } : { ...play, guesses: [...play.guesses, r.name] });
+    setNote(r.result === "right" ? null : { bad: true, text: `Not ${r.name}.` });
+    setGuess("");
+  };
+  const skip = () => { if (!over) { keep({ ...play, guesses: [...play.guesses, "(skipped)"] }); setNote(null); } };
+  const share = () => {
+    const squares = play.guesses.map((g) => (g === true ? "🟩" : "🟥")).join("") + "⬛".repeat(Math.max(0, TRIVIA_WHO_GUESSES - play.guesses.length));
+    const text = `Break Room Who Am I? ${today}\n${play.won ? `${play.guesses.length}/${TRIVIA_WHO_GUESSES}` : `X/${TRIVIA_WHO_GUESSES}`}\n${squares}`;
+    try { navigator.clipboard.writeText(text).then(() => setCopied(true), () => {}); } catch (e) {}
+  };
+  const newPractice = () => setPractice(triviaPick(pool.filter((p) => p.key !== daily?.key && p.key !== practice?.key), Math.random));
+  const dateLabel = new Date(`${today}T12:00:00Z`).toLocaleDateString("en-US", { month: "long", day: "numeric", timeZone: "UTC" });
+
+  return (
+    <section className="rounded-xl border p-4 sm:p-6 flex flex-col gap-4 w-full max-w-2xl" style={{ borderColor: "var(--border)", background: "var(--surface-2)" }}>
+      <div className="flex items-center justify-between flex-wrap gap-2">
+        <p className="text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--page-hue)" }}>
+          {practice ? "Practice player" : `Who Am I? · ${dateLabel}`}
+        </p>
+        {practice ? (
+          <button type="button" onClick={() => setPractice(null)} className="text-xs underline" style={{ color: "var(--text-secondary)" }}>Back to today's player</button>
+        ) : (
+          <p className="text-xs" style={{ color: "var(--text-muted)" }}>New player every day at midnight ET</p>
+        )}
+      </div>
+      <div>
+        <h3 className="text-lg sm:text-2xl font-bold" style={{ color: "var(--text-primary)" }}>
+          {over ? answer.name : "Who am I?"}
+        </h3>
+        <p className="text-xs mt-1" style={{ color: "var(--text-muted)" }}>
+          {TRIVIA_WHO_GUESSES} guesses. Each miss unlocks another clue. Full-PPR regular seasons, {Object.keys(data?.seasons || {})[0]} on.
+        </p>
+      </div>
+
+      <ol className="flex flex-col gap-2">
+        {clues.map((c, i) => (
+          <li key={c.label} className="rounded-lg border px-3 py-2 text-sm flex gap-3"
+            style={{ borderColor: "var(--border)", background: "var(--surface-1)", opacity: i < shown ? 1 : 0.55 }}>
+            <span className="w-32 shrink-0 text-xs font-semibold uppercase tracking-wider pt-0.5" style={{ color: "var(--text-muted)" }}>{i + 1}. {c.label}</span>
+            <span className="font-medium" style={{ color: i < shown ? "var(--text-primary)" : "var(--text-muted)" }}>{i < shown ? c.text : "?"}</span>
+          </li>
+        ))}
+      </ol>
+
+      <form onSubmit={submit} className="flex items-center flex-wrap gap-3">
+        <input type="text" value={guess} onChange={(e) => setGuess(e.target.value)} disabled={over} autoFocus autoComplete="off" spellCheck={false}
+          list="trivia-who-names" placeholder={over ? "" : "Type a player…"} aria-label="Guess the player"
+          className="rounded-md border px-3 py-2 text-sm w-60" style={inputStyle} />
+        <datalist id="trivia-who-names">{guess.trim().length >= 2 && known.map((k) => <option key={k.name} value={k.name} />)}</datalist>
+        <p className="text-sm tabular-nums" style={{ color: "var(--text-secondary)" }}>
+          Guess <strong style={{ color: "var(--text-primary)" }}>{Math.min(play.guesses.length + (over ? 0 : 1), TRIVIA_WHO_GUESSES)}</strong> / {TRIVIA_WHO_GUESSES}
+        </p>
+        {!over && <button type="submit" className="rounded-md px-4 py-2 text-sm font-semibold text-white" style={{ background: "var(--sport)" }}>Guess</button>}
+        {!over && <button type="button" onClick={skip} className="rounded-md border px-3 py-2 text-sm" style={inputStyle}>{misses + 1 >= TRIVIA_WHO_GUESSES ? "Give up" : "Next clue"}</button>}
+        {over && !practice && <button type="button" onClick={share} className="rounded-md px-4 py-2 text-sm font-semibold text-white" style={{ background: "var(--sport)" }}>{copied ? "Copied!" : "Share result"}</button>}
+        {over && <button type="button" onClick={newPractice} className="rounded-md border px-3 py-2 text-sm" style={inputStyle}>{practice ? "Another practice player" : "Practice player"}</button>}
+      </form>
+      <p className="text-sm min-h-5" role="status" style={{ color: over ? (play.won ? "var(--trend-up)" : "var(--series-red)") : note?.bad ? "var(--series-red)" : "var(--text-secondary)" }}>
+        {over ? (play.won ? `Got it in ${play.guesses.length}!` : `Out of guesses. It was ${answer.name}.`) + (practice ? "" : " Come back tomorrow for a new player.") : note?.text || ""}
+      </p>
+      {play.guesses.some((g) => g !== true) && (
+        <p className="text-xs" style={{ color: "var(--text-muted)" }}>Guessed: {play.guesses.filter((g) => g !== true).join(", ")}</p>
+      )}
     </section>
   );
 }

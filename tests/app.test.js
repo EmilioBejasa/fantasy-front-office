@@ -975,3 +975,35 @@ test("trivia Daily Grid: every prompt is complete, sized, and the day's pick is 
   assert.notEqual(app.triviaDailyPrompt(prompts, "2026-12-01").id, a.id);
   assert.equal(app.triviaToday(new Date("2026-12-01T03:00:00Z")), "2026-11-30", "midnight ET turnover");
 });
+
+test("trivia Who Am I?: a known pool, six clues ending in initials, a fixed daily player", () => {
+  const fs = require("fs");
+  const sandbox = { window: {} };
+  require("vm").runInNewContext(fs.readFileSync(require("path").join(__dirname, "..", "data/nfl-seasons.js"), "utf8"), sandbox);
+  const data = sandbox.window.NFL_SEASONS;
+  const pool = plain(app.triviaWhoPool(data));
+  assert.ok(pool.length >= 90, `only ${pool.length} players`);
+  assert.equal(new Set(pool.map((p) => p.key)).size, pool.length, "one entry per player");
+  for (const p of pool) {
+    assert.ok(p.seasons.length >= 3 && p.seasons.filter((s) => s.rank <= 12).length >= 2, p.name);
+    assert.ok(p.seasons.every((s, i) => i === 0 || s.year > p.seasons[i - 1].year), `${p.name}: one entry a season, in order`);
+  }
+  const p = pool.find((x) => x.seasons.some((s) => s.team === "NYG") && x.seasons.some((s) => s.team !== "NYG"));
+  const clues = plain(app.triviaWhoClues(p, "LSU"));
+  assert.equal(clues.length, 6);
+  assert.equal(clues[3].text, "LSU");
+  assert.match(clues[4].text, /NYG/);
+  assert.equal(plain(app.triviaWhoClues(p, null))[3].label, "Points", "no college: a points clue instead");
+  assert.equal(app.triviaWhoClues({ ...p, name: "Odell Beckham Jr." }, null)[5].text, "O. B.");
+  assert.equal(app.triviaWhoTeams([{ year: 2015, team: "SD" }, { year: 2016, team: "SD" }, { year: 2018, team: "LAC" }]), "SD 2015–2016, LAC 2018");
+  // Same day, same player; consecutive days differ.
+  assert.equal(app.triviaWhoDaily(pool, "2026-12-01").key, app.triviaWhoDaily(pool, "2026-12-01").key);
+  assert.notEqual(app.triviaWhoDaily(pool, "2026-12-02").key, app.triviaWhoDaily(pool, "2026-12-01").key);
+  // Guesses: right (suffix optional), wrong (a real player), unknown (doesn't cost a guess).
+  const known = [{ name: "Ja'Marr Chase" }, { name: "Marvin Harrison Jr." }, { name: "Justin Jefferson" }];
+  const ans = { key: app.triviaNameKey("Marvin Harrison Jr."), name: "Marvin Harrison Jr." };
+  assert.equal(app.triviaWhoCheck("marvin harrison", ans, known).result, "right");
+  assert.equal(app.triviaWhoCheck("Justin Jefferson", ans, known).result, "wrong");
+  assert.equal(app.triviaWhoCheck("Jefferson", ans, known).name, "Justin Jefferson", "a unique last name counts");
+  assert.equal(app.triviaWhoCheck("Nobody Atall", ans, known).result, "unknown");
+});

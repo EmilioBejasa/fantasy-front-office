@@ -1007,3 +1007,42 @@ test("trivia Who Am I?: a known pool, six clues ending in initials, a fixed dail
   assert.equal(app.triviaWhoCheck("Jefferson", ans, known).name, "Justin Jefferson", "a unique last name counts");
   assert.equal(app.triviaWhoCheck("Nobody Atall", ans, known).result, "unknown");
 });
+
+test("IDP: defenders join dynasty rows on the regular scale, only with IDP on; leagues with IDP slots turn it on", () => {
+  const rows = Array.from({ length: 30 }, (_, i) => ({ id: `o${i}`, name: `O${i}`, position: ["QB", "RB", "WR", "TE"][i % 4], value: 9000 - i * 250 }));
+  const market = {
+    idp: { sf: { ...Object.fromEntries(rows.map((r) => [r.id, r.value / 2])), d1: 2000, d2: 500, d3: 0 } },
+    idpPlayers: { d1: ["Big Linebacker", "LB", "DAL", 25], d2: ["Safety", "DB", "SEA", 28], d3: ["Nobody", "DL", "NYJ", 30] },
+  };
+  const on = { mode: "dynasty", qb: "sf", idp: true };
+  const out = plain(app.applyIdpValues(rows, on, market));
+  assert.equal(out.length, 32, "two valued defenders join");
+  const lb = out.find((r) => r.id === "d1");
+  assert.equal(lb.value, 4000, "doubled like the offense");
+  assert.equal(lb.position, "LB");
+  assert.equal(lb.posRank, 1);
+  assert.ok(out.every((r, i) => i === 0 || r.value <= out[i - 1].value), "ranked best first");
+  assert.equal(app.applyIdpValues(rows, { ...on, idp: false }, market).length, 30);
+  assert.equal(app.applyIdpValues(rows, { ...on, mode: "redraft" }, market).length, 30);
+  assert.equal(app.applyIdpValues(rows, { ...on, qb: "1qb" }, market).length, 30, "no 1QB IDP values: unchanged");
+  assert.equal(app.settingsFromLeague({ roster_positions: ["QB", "WR", "DL", "LB", "DB"], settings: { type: 2 } }).idp, true);
+  assert.equal(app.settingsFromLeague({ roster_positions: ["QB", "WR", "FLEX"], settings: { type: 2 } }).idp, false);
+  assert.match(app.describeSettings({ teams: 12, ppr: 1, qb: "sf", mode: "dynasty", tep: 0, idp: true }), /Superflex IDP dynasty/);
+});
+
+test("trivia Top 20 IDP: every past season ranks 20+ DL, LB and DB, each defender in one group", () => {
+  const fs = require("fs");
+  const sandbox = { window: {} };
+  require("vm").runInNewContext(fs.readFileSync(require("path").join(__dirname, "..", "data/nfl-seasons.js"), "utf8"), sandbox);
+  const data = sandbox.window.NFL_SEASONS;
+  for (const season of Object.keys(data.seasons)) {
+    const seen = new Set();
+    for (const pos of ["DL", "LB", "DB"]) {
+      const list = plain(app.triviaPastList(data, season, pos));
+      assert.ok(list.length >= 20, `${season} ${pos}`);
+      assert.ok(list.every((p, i) => p.points > 0 && (i === 0 || p.points <= list[i - 1].points)), `${season} ${pos} ranked`);
+      for (const p of list) { assert.ok(!seen.has(p.name), `${season}: ${p.name} in two groups`); seen.add(p.name); }
+    }
+  }
+  assert.ok(app.TRIVIA_IDP.has("LB") && !app.TRIVIA_IDP.has("WR"));
+});

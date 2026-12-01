@@ -75,6 +75,7 @@
     --pos-wr: #1baf7a;
     --pos-te: #eda100;
     --pos-pick: #e87ba4;
+    --pos-dl: #4a3aa7; --pos-lb: #e34948; --pos-db: #3d7f99;
     --pos-te-strong: #b8860b;
     /* Accent hues (one per tool on the home page and nav) and trend colors. */
     --hue-blue: #2a78d6; --hue-orange: #eb6834; --hue-aqua: #1baf7a; --hue-magenta: #e87ba4;
@@ -113,6 +114,7 @@
     --pos-wr: #199e70;
     --pos-te: #c98500;
     --pos-pick: #d55181;
+    --pos-dl: #9085e9; --pos-lb: #e66767; --pos-db: #5fa8c4;
     --pos-te-strong: #d4a017;
     --hue-blue: #3987e5; --hue-orange: #d95926; --hue-aqua: #199e70; --hue-magenta: #d55181;
     --hue-violet: #9085e9; --hue-red: #e66767; --hue-yellow: #c98500;
@@ -144,6 +146,7 @@
       --pos-wr: #199e70;
       --pos-te: #c98500;
       --pos-pick: #d55181;
+      --pos-dl: #9085e9; --pos-lb: #e66767; --pos-db: #5fa8c4;
       --pos-te-strong: #d4a017;
       --hue-blue: #3987e5; --hue-orange: #d95926; --hue-aqua: #199e70; --hue-magenta: #d55181;
       --hue-violet: #9085e9; --hue-red: #e66767; --hue-yellow: #c98500;
@@ -1648,6 +1651,7 @@ const POSITIONS = ["ALL", "RB", "WR", "QB", "TE"];
 // a deeper gold so white text on a selected pill stays readable).
 const POS_PILL_COLOR = {
   QB: "var(--pos-qb)", RB: "var(--pos-rb)", WR: "var(--pos-wr)", TE: "var(--pos-te-strong)", PICK: "var(--pos-pick)",
+  DL: "var(--pos-dl)", LB: "var(--pos-lb)", DB: "var(--pos-db)",
   PG: "var(--hue-blue)", SG: "var(--hue-magenta)", SF: "var(--hue-aqua)", PF: "var(--hue-orange)", C: "var(--hue-violet)",
   G: "var(--hue-blue)", F: "var(--hue-aqua)", K: "var(--hue-violet)", DEF: "var(--text-secondary)",
 };
@@ -2257,15 +2261,17 @@ function InjuredReserve({ players, reportPlayers, data, sleeperPlayers = {} }) {
 // TE premium isn't one of its options, so that's applied on top here (see
 // applyTePremium). Saved per browser.
 const DYNASTY_SETTINGS_KEY = "ff-valuediff:dynasty-settings-v1";
-const DEFAULT_DYNASTY_SETTINGS = { mode: "dynasty", qb: "sf", teams: 12, ppr: 1, tep: 0, raw: false };
+const DEFAULT_DYNASTY_SETTINGS = { mode: "dynasty", qb: "sf", teams: 12, ppr: 1, tep: 0, idp: false, raw: false };
 const SETTING_OPTIONS = {
   mode: [{ key: "dynasty", label: "Dynasty" }, { key: "redraft", label: "Redraft" }],
   qb: [{ key: "1qb", label: "1QB" }, { key: "sf", label: "Superflex" }],
   teams: [8, 10, 12, 14, 16].map((n) => ({ key: n, label: n === 16 ? "16+" : String(n) })),
   ppr: [{ key: 1, label: "PPR" }, { key: 0.5, label: "Half" }, { key: 0, label: "Std" }],
   tep: [{ key: 0, label: "No TEP" }, { key: 0.5, label: "+0.5" }, { key: 1, label: "+1.0" }, { key: 1.5, label: "+1.5" }],
+  // Dynasty only: IDP trades in redraft leagues are too few to value defenders.
+  idp: [{ key: false, label: "Off" }, { key: true, label: "On" }],
 };
-const SETTING_LABELS = { mode: "Format", qb: "QB", teams: "Teams", ppr: "Scoring", tep: "TE premium" };
+const SETTING_LABELS = { mode: "Format", qb: "QB", teams: "Teams", ppr: "Scoring", tep: "TE premium", idp: "IDP" };
 
 function readSavedSettings() {
   try {
@@ -2281,7 +2287,8 @@ function readSavedSettings() {
 function describeSettings(s) {
   const tep = s.tep ? `, TE premium +${s.tep}` : "";
   const scoring = { 1: "PPR", 0.5: "half-PPR", 0: "standard" }[s.ppr];
-  return `${s.teams >= 16 ? "16+" : s.teams}-team ${scoring} ${s.qb === "sf" ? "Superflex" : "1QB"} ${s.mode}${tep}`;
+  const idp = s.idp && s.mode === "dynasty" ? " IDP" : "";
+  return `${s.teams >= 16 ? "16+" : s.teams}-team ${scoring} ${s.qb === "sf" ? "Superflex" : "1QB"}${idp} ${s.mode}${tep}`;
 }
 
 // FantasyCalc only goes up to 14 teams, so bigger leagues use its 14-team values.
@@ -2374,7 +2381,7 @@ function useDynastyValues(settings, { enabled = true } = {}) {
     return () => { cancelled = true; };
   }, [key, enabled, tick]);
 
-  const market = useMemo(() => applyMarketValues(data.rows, settings), [data.rows, settings.mode, settings.qb]);
+  const market = useMemo(() => applyMarketValues(data.rows, settings), [data.rows, settings.mode, settings.qb, settings.idp]);
   const tepRows = useMemo(() => applyTePremium(market.rows, settings.tep), [market.rows, settings.tep]);
   return { ...data, rows: tepRows, settings, source: market.source, sourceUpdatedOn: market.updatedOn };
 }
@@ -2438,7 +2445,31 @@ function marketValueSet(settings) {
   };
 }
 
+// IDP: the Trade Market's IDP format for this QB setting values offense and
+// defenders together, from IDP leagues' trades only. Its defenders go on the
+// regular scale by how its offensive values line up with `rows`' (the same
+// neighbor-ratio rescale as marketRescaler), and join the list. Without the
+// IDP values (or IDP off, or redraft) the rows are unchanged.
+function applyIdpValues(rows, settings, market = window.NFL_MARKET) {
+  const set = market?.idp?.[settings.qb], who = market?.idpPlayers;
+  if (!settings.idp || settings.mode !== "dynasty" || !set || !who) return rows;
+  const pairs = rows.filter((r) => r.position !== "PICK" && set[r.id] > 0 && r.value > 0).map((r) => [set[r.id], r.value]);
+  const scale = marketRescaler(pairs);
+  if (!scale) return rows;
+  const have = new Set(rows.map((r) => r.id));
+  const defenders = Object.entries(who).filter(([id]) => set[id] > 0 && !have.has(id)).map(([id, [name, position, team, age]]) => ({
+    id, name, position, team: team || null, age: age ?? null, value: scale(set[id]), redraftValue: null, fcValue: null, fcRedraftValue: null,
+    ktcListed: false, idpListed: true, trend30: 0, tier: null,
+  }));
+  return rankRows([...rows, ...defenders]);
+}
+
 function applyMarketValues(rows, settings) {
+  const out = applyMarketValuesBase(rows, settings);
+  return { ...out, rows: applyIdpValues(out.rows, settings) };
+}
+
+function applyMarketValuesBase(rows, settings) {
   const set = marketValueSet(settings);
   const dynasty = settings.mode === "dynasty";
   if (!set) return { rows, source: null };
@@ -2597,10 +2628,10 @@ function AboutData({ children }) {
 }
 
 // League settings bar: one labeled pill group per setting in `fields`.
-function LeagueSettings({ settings, setSettings, fields = ["mode", "qb", "teams", "ppr", "tep"] }) {
+function LeagueSettings({ settings, setSettings, fields = ["mode", "qb", "teams", "ppr", "tep", "idp"] }) {
   return (
     <div className="flex items-end flex-wrap gap-x-4 gap-y-2">
-      {fields.map((f) => (
+      {fields.filter((f) => f !== "idp" || settings.mode === "dynasty").map((f) => (
         <div key={f} className="flex flex-col gap-1">
           <span className="text-xs" style={{ color: "var(--text-muted)" }}>{SETTING_LABELS[f]}</span>
           <PillGroup options={SETTING_OPTIONS[f]} value={settings[f]}
@@ -2629,6 +2660,9 @@ function dynastyWindow(r) {
 const WINDOW_COLOR = { "Win-now": "var(--hue-orange)", Future: "var(--hue-violet)" };
 
 const DYNASTY_POSITIONS = [...POSITIONS.map((p) => ({ key: p, label: p })), { key: "PICK", label: "Picks" }];
+// IDP leagues add defenders (from the Trade Market's IDP formats; see applyIdpValues).
+const IDP_POSITIONS = ["DL", "LB", "DB"];
+const IDP_POSITION_OPTIONS = IDP_POSITIONS.map((p) => ({ key: p, label: p }));
 const DYNASTY_SORTS = { value: (a, b) => b.value - a.value, age: (a, b) => (a.age ?? 99) - (b.age ?? 99), trend: (a, b) => b.trend30 - a.trend30 };
 
 // The War Room's "Value list" view: every player (and, in dynasty, rookie
@@ -2659,7 +2693,7 @@ function ValueList({ data, settings }) {
   return (
     <>
       <div className="flex items-center justify-between flex-wrap gap-3">
-        <PillGroup options={isDynasty ? DYNASTY_POSITIONS : DYNASTY_POSITIONS.filter((p) => p.key !== "PICK")}
+        <PillGroup options={isDynasty ? [...DYNASTY_POSITIONS, ...(settings.idp ? IDP_POSITION_OPTIONS : [])] : DYNASTY_POSITIONS.filter((p) => p.key !== "PICK")}
           value={positionFilter} onChange={setPositionFilter} />
         <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search player or team" aria-label="Search player or team"
           className="rounded-md border px-3 py-1.5 text-sm w-full sm:w-56" style={inputStyle} />
@@ -2861,7 +2895,14 @@ function DraftBoard({ data, settings, setSettings }) {
           search them and sort by age or 30-day trend.
         </p>
         <AboutData>
-          <DynastyStatusLine data={data} /> The draft board is what the values say, not real drafts or ADP. {isDynasty
+          <DynastyStatusLine data={data} /> The draft board is what the values say, not real drafts or ADP.
+          {isDynasty && settings.idp && <>
+            {" "}With <strong>IDP</strong> on, defenders (DL, LB, DB) come from the Trade Market's IDP values: trades in{" "}
+            {window.NFL_MARKET?.stats?.idpLeaguesKnown ? `${window.NFL_MARKET.stats.idpLeaguesKnown.toLocaleString()} ` : ""}public Sleeper IDP
+            leagues, offense and defense together, put on this page's scale through the offensive players both value.
+            {!window.NFL_MARKET?.idp?.[settings.qb] && " They aren't available for this QB setting yet."}
+          </>}
+          {" "}{isDynasty
             ? "Rookie picks are drafted by value too (Early/Mid/Late where they're valued by slot); turn Picks off to leave them off."
             : "Rookie picks are left off the board."} If the value list runs out before the board does, the last picks are
           left empty.
@@ -2879,7 +2920,7 @@ function DraftBoard({ data, settings, setSettings }) {
 
       {view === "list" ? <ValueList data={data} settings={settings} /> : <BoardGrid key={settings.mode} sport="nfl" players={players} teams={settings.teams}
         roundChoices={FOOTBALL_ROUNDS[settings.mode]} defaultRounds={isDynasty ? 25 : 15}
-        highlightOptions={withPicks ? [...BOARD_HIGHLIGHT_OPTIONS, BOARD_PICK_HIGHLIGHT] : BOARD_HIGHLIGHT_OPTIONS}
+        highlightOptions={[...BOARD_HIGHLIGHT_OPTIONS, ...(isDynasty && settings.idp ? IDP_POSITION_OPTIONS : []), ...(withPicks ? [BOARD_PICK_HIGHLIGHT] : [])]}
         matchPos={(p, pos) => p.position === pos}
         extraControls={isDynasty && (
           <LabeledControl label="Picks"><PillGroup options={BOARD_PICKS_OPTIONS} value={picksSetting} onChange={setPicks} /></LabeledControl>
@@ -3164,13 +3205,15 @@ function TradeVerdict({ sport = "nfl", sides, byId, rows, ctx, result, board = f
 const SLEEPER_API = "https://api.sleeper.app/v1";
 const DYNASTY_LEAGUE_KEY = "ff-valuediff:dynasty-league";
 const LEAGUE_PICK_ROUNDS = 4; // FantasyCalc values rounds 1-4
-const POS_KEYS = ["QB", "RB", "WR", "TE", "PICK"];
-const POS_COLOR = { QB: "var(--pos-qb)", RB: "var(--pos-rb)", WR: "var(--pos-wr)", TE: "var(--pos-te)", PICK: "var(--pos-pick)" };
-const POS_LABEL = { QB: "QB", RB: "RB", WR: "WR", TE: "TE", PICK: "Picks" };
-// Which positions can fill each Sleeper lineup slot (K/DEF/IDP aren't valued).
+const POS_KEYS = ["QB", "RB", "WR", "TE", "DL", "LB", "DB", "PICK"];
+const POS_COLOR = { QB: "var(--pos-qb)", RB: "var(--pos-rb)", WR: "var(--pos-wr)", TE: "var(--pos-te)", DL: "var(--pos-dl)", LB: "var(--pos-lb)", DB: "var(--pos-db)", PICK: "var(--pos-pick)" };
+const POS_LABEL = { QB: "QB", RB: "RB", WR: "WR", TE: "TE", DL: "DL", LB: "LB", DB: "DB", PICK: "Picks" };
+// Which positions can fill each Sleeper lineup slot (K/DEF aren't valued;
+// IDP slots only fill when IDP values are on).
 const SLOT_ELIGIBLE = {
   QB: ["QB"], RB: ["RB"], WR: ["WR"], TE: ["TE"],
   FLEX: ["RB", "WR", "TE"], WRRB_FLEX: ["WR", "RB"], REC_FLEX: ["WR", "TE"], SUPER_FLEX: ["QB", "RB", "WR", "TE"],
+  DL: ["DL"], LB: ["LB"], DB: ["DB"], IDP_FLEX: ["DL", "LB", "DB"],
 };
 // 1 → "1st", 12 → "12th", 23 → "23rd"
 const ordinal = (n) => n + (["th", "st", "nd", "rd"][(n % 100 - 20) % 10] || ["th", "st", "nd", "rd"][n % 100] || "th");
@@ -3201,6 +3244,7 @@ function settingsFromLeague(league) {
     teams: nearestOption(league.total_rosters || 12, [8, 10, 12, 14, 16]),
     ppr: nearestOption(scoring.rec ?? 1, [0, 0.5, 1]),
     tep: nearestOption(scoring.bonus_rec_te || 0, [0, 0.5, 1, 1.5]),
+    idp: (league.roster_positions || []).some((p) => IDP_SLOTS.includes(p)),
   };
 }
 
@@ -3420,7 +3464,7 @@ function leagueRules(league, mode) {
   const rec = scoring.rec ?? 0;
   const passTd = scoring.pass_td ?? 4;
   const count = (k) => slots.filter((p) => p === k).length;
-  const unvalued = [count("K") && "K", count("DEF") && "DEF", slots.some((p) => IDP_SLOTS.includes(p)) && "IDP"].filter(Boolean);
+  const unvalued = [count("K") && "K", count("DEF") && "DEF", slots.some((p) => IDP_SLOTS.includes(p)) && !(s.idp && s.mode === "dynasty" && window.NFL_MARKET?.idp) && "IDP"].filter(Boolean);
   const type = league.settings?.type;
   const bonuses = leagueBonuses(scoring);
   return [
@@ -3810,7 +3854,7 @@ function TradeBlock({ data, settings, setSettings, scores }) {
           defenses change by December.
         </AboutData>
       </header>
-      <LeagueSettings settings={settings} setSettings={setSettings} fields={["qb", "teams", "ppr", "tep"]} />
+      <LeagueSettings settings={settings} setSettings={setSettings} fields={["qb", "teams", "ppr", "tep", "idp"]} />
       {data.rows.length === 0 ? (
         <p className="text-sm" style={{ color: "var(--text-muted)" }}>Loading values…</p>
       ) : (
@@ -6222,7 +6266,7 @@ function MyLeagues({ settings, setSettings, navigate, scores }) {
 
           <ProfileSection title="Power rankings" aside={`${isDynasty ? "By total value: lineup, bench and picks" : "By this season's best lineup"} · click a team for its strategy guide and roster`}>
             <div className="flex items-center gap-3 flex-wrap">
-              {POS_KEYS.filter((k) => isDynasty || k !== "PICK").map((k) => (
+              {POS_KEYS.filter((k) => (isDynasty || k !== "PICK") && (!IDP_POSITIONS.includes(k) || (isDynasty && settings.idp))).map((k) => (
                 <span key={k} className="text-xs flex items-center gap-1" style={{ color: "var(--text-secondary)" }}>
                   <span className="inline-block w-2.5 h-2.5 rounded-sm" style={{ background: POS_COLOR[k] }} />{POS_LABEL[k]}
                 </span>
@@ -11158,7 +11202,7 @@ function TriviaRoom({ sport, rows, scores, players, valueNote }) {
           today's teams.{sport === "nfl" ? ` The Daily Grid is one prompt a day, the same for everyone, from full-PPR regular-season totals since 2015; it turns over at midnight ET and your progress on it is saved in this browser. Who Am I? is one mystery player a day from the same seasons:
           anyone with ${TRIVIA_WHO_MIN_SEASONS}+ top-30 seasons and ${TRIVIA_WHO_MIN_TOPS}+ top-${TRIVIA_WHO_TOP} finishes, with college from Sleeper. Who Scored More picks a finished week from the Scoreboard and two QBs, RBs, WRs or TEs who each
           scored at least ${TRIVIA_MIN_POINTS} PPR points that week. Top 20 ranks every player at a position by full-PPR points through
-          the last finished week.` : ""} Your best streak (and Top 20 score) in each game is saved in this browser only.
+          the last finished week; its DL, LB and DB lists are past seasons by IDP points, with hints.` : ""} Your best streak (and Top 20 score) in each game is saved in this browser only.
         </AboutData>
       </header>
 
@@ -11225,7 +11269,10 @@ function TriviaRoom({ sport, rows, scores, players, valueNote }) {
 // Top 20: name the season's top scorers at a position, Sporcle style. The list
 // is season-to-date PPR from the Scoreboard through the last finished week.
 const TRIVIA_TOP_N = 20;
-const TRIVIA_TOP_POSITIONS = ["RB", "WR", "TE", "QB"].map((p) => ({ key: p, label: `${p}s` }));
+const TRIVIA_TOP_POSITIONS = ["RB", "WR", "TE", "QB", "DL", "LB", "DB"].map((p) => ({ key: p, label: `${p}s` }));
+// Defenders (IDP) are past seasons only, by Sleeper's default IDP scoring, and
+// come with hints: every open slot shows the player's team and points.
+const TRIVIA_IDP = new Set(["DL", "LB", "DB"]);
 const triviaNameKey = (name) => foldName(name).replace(/\b(jr|sr|ii|iii|iv|v)\b/g, "").replace(/\s+/g, " ").trim();
 
 // Past seasons (data/nfl-seasons.js, by scripts/refresh-seasons.js): the top 30
@@ -11268,9 +11315,13 @@ function TriviaTopTwenty({ scores, players }) {
   const [gaveUp, setGaveUp] = useState(false);
   const [best, setBest] = useState(readTriviaBest);
   const past = useDataFile(loadNflSeasons, true);
-  const current = season === TRIVIA_THIS_SEASON;
+  const idp = TRIVIA_IDP.has(position);
+  const pastSeasons = Object.keys(past?.seasons || {}).sort((a, b) => b - a);
+  // No IDP points this season (the Scoreboard is offense only): defenders start at the last finished one.
+  useEffect(() => { if (idp && season === TRIVIA_THIS_SEASON && pastSeasons.length) setSeason(pastSeasons[0]); }, [idp, season, pastSeasons.length]);
+  const current = season === TRIVIA_THIS_SEASON && !idp;
   const thisYear = window.NFL_MARKET?.season || "This season";
-  const seasonOptions = [TRIVIA_THIS_SEASON, ...Object.keys(past?.seasons || {}).sort((a, b) => b - a)];
+  const seasonOptions = [...(idp ? [] : [TRIVIA_THIS_SEASON]), ...pastSeasons];
   const all = useMemo(() => (current ? triviaTopList(scores, players, position) : triviaPastList(past, season, position)),
     [current, scores, players, position, past, season]);
   const top = all.slice(0, TRIVIA_TOP_N);
@@ -11327,7 +11378,8 @@ function TriviaTopTwenty({ scores, players }) {
           Name the top {TRIVIA_TOP_N} {position}s of {current ? `${thisYear} so far` : season}
         </h3>
         <p className="text-xs mt-1" style={{ color: "var(--text-muted)" }}>
-          {current ? (weeks.length ? `Full-PPR points through Week ${weeks[weeks.length - 1]}.` : "Full-PPR points.") : "Full-PPR points, regular season, with that season's teams."}
+          {idp ? "IDP points (Sleeper's default scoring: 2 a solo tackle, 1 an assist, 6 a sack or interception), regular season. Hints: each slot shows the player's team and points."
+            : current ? (weeks.length ? `Full-PPR points through Week ${weeks[weeks.length - 1]}.` : "Full-PPR points.") : "Full-PPR points, regular season, with that season's teams."}
           {" "}Type a full name, or just a last name if no one else in the top {TRIVIA_TOP_N} has it.
         </p>
       </div>
@@ -11362,7 +11414,7 @@ function TriviaTopTwenty({ scores, players }) {
                 style={{ color: found[p.id] ? "var(--text-primary)" : shown ? "var(--series-red)" : "var(--text-muted)" }}>
                 {shown ? p.name : "?"}
               </span>
-              {shown && <span className="tabular-nums text-xs" style={{ color: "var(--text-muted)" }}>{p.points.toFixed(1)}</span>}
+              {(shown || idp) && <span className="tabular-nums text-xs" style={{ color: "var(--text-muted)" }}>{idp ? `${p.team || "FA"} · ` : ""}{p.points.toFixed(1)}</span>}
             </li>
           );
         })}
@@ -11378,7 +11430,7 @@ function TriviaTopTwenty({ scores, players }) {
 // its cutoff clears the #30 player everywhere it looks: every answer is listed.
 const TRIVIA_DAILY_KEY = "ff-valuediff:daily-grid";
 const TRIVIA_GRID_MIN = 6, TRIVIA_GRID_MAX = 25;
-const TRIVIA_GRID_POSITIONS = ["QB", "RB", "WR", "TE"];
+const TRIVIA_GRID_POSITIONS = ["QB", "RB", "WR", "TE"]; // the seasons file also has DL/LB/DB (Top 20 only)
 const TRIVIA_TEAM_NOW = { SD: "LAC", OAK: "LV", STL: "LAR", LA: "LAR" }; // moved franchises count as one
 
 function triviaSeeded(seed) { // mulberry32: the same seed gives the same shuffle on every device

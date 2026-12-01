@@ -19,6 +19,13 @@
 // (early, mid or late) from that team's standing: pickSlots, run by the crawl
 // as each trade is first read (see addPickSlots).
 //
+// IDP: a league with DL, LB, DB or IDP flex slots is an IDP league. Its trades
+// still count in its regular format (a trade with a defender drops out there,
+// since defenders have no model value in it), and dynasty IDP leagues also get
+// formats of their own, "dynasty-1qb-idp" and "dynasty-sf-idp", fit from only
+// their trades with defenders valued too (model: Sleeper's default IDP
+// scoring, pts_idp). The page puts those defenders on the regular scale.
+//
 // Plain functions with no network (but addPickSlots, given a getter), so
 // tests can run them.
 
@@ -30,6 +37,18 @@ const KEEPER_WEIGHT = 0.5;
 const TEP_WEIGHT = 0.5;
 const ROUNDS = 4;
 const SKILL = ["QB", "RB", "WR", "TE"];
+const IDP = ["DL", "LB", "DB"];
+const IDP_FORMATS = ["dynasty-1qb-idp", "dynasty-sf-idp"];
+const IDP_SLOTS = ["DL", "LB", "DB", "IDP_FLEX", "DE", "DT", "CB", "S", "ILB", "OLB"];
+// A defender's IDP group from Sleeper's position (DE, CB, OLB...) or fantasy_positions.
+const IDP_GROUP = { DL: "DL", DE: "DL", DT: "DL", NT: "DL", LB: "LB", ILB: "LB", OLB: "LB", MLB: "LB", DB: "DB", CB: "DB", S: "DB", FS: "DB", SS: "DB" };
+function idpPosition(p) {
+  if (!p) return null;
+  const fp = (p.fantasy_positions || []).find((x) => IDP.includes(x));
+  if (SKILL.includes(p.position) || (p.fantasy_positions || []).some((x) => SKILL.includes(x))) return null; // two-way players stay on offense
+  return fp || IDP_GROUP[p.position] || null;
+}
+const isIdpFormat = (format) => format.endsWith("-idp");
 const SEASON_GAMES = 17;
 // Rookie drafts are over by September; a trade before then in a league's
 // season is still ahead of that season's draft.
@@ -44,6 +63,7 @@ function leagueExtra(l) {
   return {
     qb: slots.includes("SUPER_FLEX") || qbs >= 2 ? "sf" : "1qb",
     tep: Number(l.scoring_settings?.bonus_rec_te) || 0,
+    idp: slots.some((p) => IDP_SLOTS.includes(p)),
   };
 }
 
@@ -157,21 +177,23 @@ function pickInfo(id, now = Date.now()) {
 // Model inputs per player: { id: { ppg, avail, age, position, name, team } }.
 // players: data/nfl-players.js's map (rostered QB/RB/WR/TE with ages).
 // cur, prev: { id: { gp, pts } } PPR season totals, this season and last.
+// cur/prev: { id: { gp, pts, idp } }, PPR points and (defenders) IDP points.
 // This season is blended with last (last counts as BLEND − games this season
 // games), so a hot or cold month doesn't swing the model; without last
 // season, a positional rookie baseline fills in instead.
 const BLEND = 8;
-const ROOKIE_PPG = { QB: 12, RB: 8, WR: 7, TE: 5 };
+const ROOKIE_PPG = { QB: 12, RB: 8, WR: 7, TE: 5, DL: 5, LB: 6, DB: 5 };
 function playerInputs({ players, cur, prev }) {
   const teamGames = Math.max(1, ...Object.values(cur).map((s) => s.gp || 0));
   const out = {};
   for (const [id, p] of Object.entries(players)) {
-    if (!SKILL.includes(p.position)) continue;
+    if (!SKILL.includes(p.position) && !IDP.includes(p.position)) continue;
     const c = cur[id], q = prev[id];
+    const pts = (x) => (IDP.includes(p.position) ? x?.idp : x?.pts) || 0;
     const cgp = c?.gp || 0;
-    const base = q && q.gp >= 3 ? q.pts / q.gp : ROOKIE_PPG[p.position] * (p.exp ? 0.8 : 1);
+    const base = q && q.gp >= 3 ? pts(q) / q.gp : ROOKIE_PPG[p.position] * (p.exp ? 0.8 : 1);
     const k = Math.max(0, BLEND - cgp);
-    const ppg = cgp + k > 0 ? ((c?.pts || 0) + base * k) / (cgp + k) : base;
+    const ppg = cgp + k > 0 ? (pts(c) + base * k) / (cgp + k) : base;
     const avail = Math.min(1, Math.max(0.5,
       teamGames >= 4 && cgp ? cgp / teamGames : q && q.gp ? q.gp / SEASON_GAMES : 0.85));
     out[id] = { ppg, avail, age: p.age || null, position: p.position, name: p.name, team: p.team };
@@ -186,6 +208,9 @@ const AGE_CURVE = {
   RB: (a) => (a <= 23 ? 1.06 : a <= 25 ? 1 : a <= 26 ? 0.94 : a <= 27 ? 0.88 : 0.8),
   WR: (a) => (a <= 23 ? 1.07 : a <= 26 ? 1.02 : a <= 29 ? 1 : a <= 30 ? 0.94 : 0.86),
   TE: (a) => (a <= 24 ? 1.08 : a <= 27 ? 1.03 : a <= 30 ? 1 : 0.88),
+  DL: (a) => (a <= 24 ? 1.05 : a <= 29 ? 1 : a <= 31 ? 0.93 : 0.85),
+  LB: (a) => (a <= 24 ? 1.04 : a <= 28 ? 1 : a <= 30 ? 0.92 : 0.84),
+  DB: (a) => (a <= 24 ? 1.04 : a <= 28 ? 1 : a <= 30 ? 0.92 : 0.84),
 };
 function ageFactor(position, age, years) {
   if (!age || !AGE_CURVE[position]) return 1;
@@ -195,13 +220,15 @@ function ageFactor(position, age, years) {
 }
 
 // Model values: { id: value }, points above a positional replacement level
-// (a 12-team league's waiver wire; Superflex starts about twice as many QBs).
+// (a 12-team league's waiver wire; Superflex starts about twice as many QBs;
+// IDP formats add DL, LB and DB at about two starters each plus a flex).
 // Redraft: per game above replacement × availability × games left.
 // Dynasty: the same over DYNASTY_YEARS seasons with the age curve, each later
 // season discounted, plus picks valued as the player at PICK_RANK.
 const DYNASTY_YEARS = 4;
 const DISCOUNT = 0.75;
 const REPLACEMENT = { "1qb": { QB: 14, RB: 30, WR: 42, TE: 14 }, sf: { QB: 30, RB: 30, WR: 42, TE: 14 } };
+const IDP_REPLACEMENT = { DL: 32, LB: 32, DB: 36 };
 const MIN_ABOVE = 0.3;
 const FLOOR = 0.02;
 // A pick's model value: the player at this overall rank, by drafts away and round.
@@ -212,11 +239,13 @@ const PICK_RANK = {
 };
 function priorValues(inputs, format, { week = 1 } = {}) {
   const [mode, qb] = format.split("-");
-  const { players } = inputs;
+  const idp = isIdpFormat(format);
+  const positions = idp ? [...SKILL, ...IDP] : SKILL;
+  const players = Object.fromEntries(Object.entries(inputs.players).filter(([, p]) => positions.includes(p.position)));
   const repl = {};
-  for (const pos of SKILL) {
+  for (const pos of positions) {
     const ppgs = Object.values(players).filter((p) => p.position === pos).map((p) => p.ppg).sort((a, b) => b - a);
-    repl[pos] = (ppgs[REPLACEMENT[qb][pos] - 1] || 5) * 0.95;
+    repl[pos] = (ppgs[(REPLACEMENT[qb][pos] || IDP_REPLACEMENT[pos]) - 1] || 5) * 0.95;
   }
   const gamesLeft = Math.max(SEASON_GAMES - Math.max(0, week - 1), 1);
   const out = {};
@@ -281,7 +310,7 @@ function tradeDatabase(usable, names, now = Date.now()) {
 }
 
 module.exports = {
-  FORMATS, HALF_LIFE, ROUNDS, modeOf, leagueExtra, formatOf, draftsAway, parseTrade,
+  FORMATS, IDP_FORMATS, IDP, idpPosition, isIdpFormat, HALF_LIFE, ROUNDS, modeOf, leagueExtra, formatOf, draftsAway, parseTrade,
   nextDraftYear, pickInfo, playerInputs, ageFactor, priorValues, pagePickValues, tradeDatabase,
   pickSlots, slotLeague, addPickSlots,
   // The fit is the basketball market's, unchanged.

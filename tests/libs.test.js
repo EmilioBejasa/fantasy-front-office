@@ -241,8 +241,10 @@ const nfl = require("../scripts/lib/nfl-market");
 const crawl = require("../scripts/lib/sleeper-crawl");
 
 test("nfl-market leagueExtra and formatOf: Superflex from the lineup, TE premium from scoring", () => {
-  assert.deepEqual(nfl.leagueExtra({ roster_positions: ["QB", "RB", "SUPER_FLEX"], scoring_settings: { bonus_rec_te: 0.5 } }), { qb: "sf", tep: 0.5 });
-  assert.deepEqual(nfl.leagueExtra({ roster_positions: ["QB", "QB", "WR"], scoring_settings: {} }), { qb: "sf", tep: 0 });
+  assert.deepEqual(nfl.leagueExtra({ roster_positions: ["QB", "RB", "SUPER_FLEX"], scoring_settings: { bonus_rec_te: 0.5 } }), { qb: "sf", tep: 0.5, idp: false });
+  assert.deepEqual(nfl.leagueExtra({ roster_positions: ["QB", "QB", "WR"], scoring_settings: {} }), { qb: "sf", tep: 0, idp: false });
+  assert.equal(nfl.leagueExtra({ roster_positions: ["QB", "WR", "DL", "LB", "DB"] }).idp, true);
+  assert.equal(nfl.leagueExtra({ roster_positions: ["QB", "WR", "IDP_FLEX"] }).idp, true);
   assert.equal(nfl.leagueExtra({ roster_positions: ["QB", "FLEX"] }).qb, "1qb");
   assert.equal(nfl.formatOf({ type: 2, qb: "sf" }), "dynasty-sf");
   assert.equal(nfl.formatOf({ type: 0, qb: "1qb" }), "redraft-1qb");
@@ -284,6 +286,26 @@ test("nfl-market priorValues: young players climb in dynasty, Superflex lifts QB
   assert.ok(dsf.qb / dsf.wr > d1.qb / d1.wr);
   assert.ok(d1["pick-1-1"] > 0 && r["pick-1-1"] == null);
   assert.deepEqual(nfl.pagePickValues("pick-1-1", 4000, Date.UTC(2026, 9, 15)), { "2027-1-early": 5000, "2027-1-mid": 4000, "2027-1-late": 3200 });
+});
+
+test("nfl-market IDP: defenders by group, two-way players stay on offense, IDP formats value defenders", () => {
+  assert.equal(nfl.idpPosition({ position: "CB", fantasy_positions: ["DB"] }), "DB");
+  assert.equal(nfl.idpPosition({ position: "DE" }), "DL");
+  assert.equal(nfl.idpPosition({ position: "OLB", fantasy_positions: ["LB"] }), "LB");
+  assert.equal(nfl.idpPosition({ position: "DB", fantasy_positions: ["DB", "WR"] }), null, "Travis Hunter is a WR here");
+  assert.equal(nfl.idpPosition({ position: "WR" }), null);
+  const players = { qb: { name: "QB", position: "QB", age: 27 }, lb: { name: "LB", position: "LB", age: 25 } };
+  for (let i = 0; i < 60; i++) players[`o${i}`] = { name: `O${i}`, position: ["QB", "RB", "WR", "TE"][i % 4], age: 27 };
+  for (let i = 0; i < 120; i++) players[`d${i}`] = { name: `D${i}`, position: ["DL", "LB", "DB"][i % 3], age: 27 };
+  const cur = { qb: { gp: 9, pts: 200 }, lb: { gp: 9, pts: 0, idp: 150 } };
+  for (let i = 0; i < 60; i++) cur[`o${i}`] = { gp: 9, pts: 40 + i };
+  for (let i = 0; i < 120; i++) cur[`d${i}`] = { gp: 9, pts: 0, idp: 30 + i / 2 };
+  const inputs = nfl.playerInputs({ players, cur, prev: {} });
+  assert.ok(Math.abs(inputs.players.lb.ppg - 150 / 9) < 0.01, "defenders use IDP points");
+  const plain = nfl.priorValues(inputs, "dynasty-sf"), idp = nfl.priorValues(inputs, "dynasty-sf-idp");
+  assert.equal(plain.lb, undefined, "no defenders outside IDP formats");
+  assert.ok(idp.lb > 0 && idp.qb > 0 && idp["pick-1-1"] > 0);
+  assert.ok(nfl.isIdpFormat("dynasty-1qb-idp") && !nfl.isIdpFormat("dynasty-1qb"));
 });
 
 test("sleeper-crawl addPoint and trend: one point a week, the newest moves forward", () => {

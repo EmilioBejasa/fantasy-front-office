@@ -11,6 +11,10 @@
 //   the value graph on player profiles.
 // - data/nfl-trades.js: the Trade Database, every trade the fit used (see
 //   tradeDatabase in lib/nfl-market.js).
+// data/nfl-market.js also carries the IDP formats (dynasty only): idp holds
+// "1qb" and "sf" value sets fit from IDP leagues' trades, offense and
+// defenders together, and idpPlayers the defenders' name, position, team and
+// age (they aren't in data/nfl-players.js).
 // and keeps its working state in cache/ (committed, not deployed):
 // - cache/nfl-market-crawl.json: the leagues found and how far each has been read.
 // - cache/nfl-trades.json: every trade collected (a year's worth).
@@ -54,6 +58,16 @@ const HISTORY_WEEKS = 53;
 const SEASON_WEEKS = 18;
 const DAY = C.DAY;
 const HISTORY_FORMATS = ["dynasty-1qb", "dynasty-sf"];
+const IDP_TAG_SHARE = 0.5;      // of the budget, for finding which known leagues are IDP
+const IDP_KEEP = 400;           // defenders listed per IDP format
+// The model scores defenders by Sleeper's default IDP scoring, which makes an
+// elite pass rusher look like a top receiver while most defenders sit at the
+// floor; managers pay less for the best and more for the rest. So defenders'
+// model values are reshaped, v = scale × top × (p / top)^curve (top: the best
+// defender's model value), with whichever scale and curve best explain the
+// IDP trades that have a defender in them (see idpShape).
+const IDP_SCALES = [0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.65, 0.8, 1];
+const IDP_CURVES = [0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1];
 
 const today = new Date().toISOString().slice(0, 10);
 // The next draft's picks get a slot from their original team's standing
@@ -70,14 +84,46 @@ function loadPlayers() {
   return JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)).players;
 }
 
-// PPR season totals by Sleeper id: { id: { gp, pts } }.
+// Season totals by Sleeper id: { id: { gp, pts, idp } }, PPR and IDP points.
 async function seasonTotals(season) {
-  const url = `https://api.sleeper.com/stats/nfl/${season}?season_type=regular&position[]=QB&position[]=RB&position[]=WR&position[]=TE`;
-  const res = await fetch(url, { signal: AbortSignal.timeout(30000) });
-  if (!res.ok) throw new Error(`Sleeper season stats ${season}: ${res.status}`);
   const out = {};
-  for (const r of await res.json()) if (r?.stats?.gp) out[r.player_id] = { gp: r.stats.gp, pts: r.stats.pts_ppr || 0 };
+  for (const group of [["QB", "RB", "WR", "TE"], ["DL", "LB", "DB"]]) {
+    const url = `https://api.sleeper.com/stats/nfl/${season}?season_type=regular&${group.map((p) => `position[]=${p}`).join("&")}`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(60000) });
+    if (!res.ok) throw new Error(`Sleeper season stats ${season}: ${res.status}`);
+    for (const r of await res.json()) {
+      if (r?.stats?.gp && !out[r.player_id]) out[r.player_id] = { gp: r.stats.gp, pts: r.stats.pts_ppr || 0, idp: r.stats.pts_idp || 0 };
+    }
+  }
   return out;
+}
+
+// Rostered defenders from Sleeper's full player list: { id: { name, position, team, age, exp } }.
+async function defenders() {
+  const res = await fetch("https://api.sleeper.app/v1/players/nfl", { signal: AbortSignal.timeout(120000) });
+  if (!res.ok) throw new Error(`Sleeper players: ${res.status}`);
+  const out = {};
+  for (const [id, p] of Object.entries(await res.json())) {
+    const position = M.idpPosition(p);
+    if (position && p.team && p.full_name) out[id] = { name: p.full_name, position, team: p.team, age: p.age || null, exp: p.years_exp ?? null };
+  }
+  return out;
+}
+
+// Leagues found before IDP was tracked: look each up once for its lineup.
+async function tagIdp(crawl, share) {
+  const todo = Object.entries(crawl.leagues).filter(([, l]) => l.idp === undefined);
+  const stop = crawler.spent() + share;
+  let n = 0;
+  await crawler.pool(todo, async ([id, l]) => {
+    if (crawler.spent() >= stop) return;
+    const full = await crawler.get(`/league/${id}`);
+    if (full === undefined) return;
+    l.idp = full ? M.leagueExtra(full).idp : false;
+    n++;
+  });
+  const left = Object.values(crawl.leagues).filter((l) => l.idp === undefined).length;
+  console.log(`IDP: tagged ${n} leagues (${Object.values(crawl.leagues).filter((l) => l.idp).length} IDP), ${left} left`);
 }
 
 // Values for one format from the trades up to `asOf`. Trades are cleaned
@@ -99,6 +145,29 @@ function fitFormat(format, trades, prior, keep, asOf) {
   return { rows: rows.map((r, i) => ({ ...r, tier: tierOf[i] })), usable, trades: usable.length, leagues: new Set(usable.map((t) => t.league)).size, building };
 }
 
+// The defender scale and curve (IDP_SCALES × IDP_CURVES) whose model values
+// make the trades with a defender in them look fairest: the least
+// recency-weighted squared ln-ratio between the two sides (capped, so one odd
+// trade can't decide it), offense and picks at their model values.
+function idpShape(format, trades, prior, isDefender, now) {
+  const halfLife = M.HALF_LIFE[M.modeOf(format)];
+  const pool = trades.filter((t) => t.format === format && now - t.ts < KEEP_DAYS * DAY && t.sides.some((s) => s.some(isDefender))
+    && t.sides.every((s) => s.length > 0 && s.length <= 6 && s.every((id) => prior[id] > 0)));
+  const top = Math.max(...Object.keys(prior).filter(isDefender).map((id) => prior[id]));
+  const shape = (p, scale, curve) => scale * top * Math.pow(p / top, curve);
+  let best = { scale: 1, curve: 1, loss: Infinity, trades: pool.length, top, shape };
+  for (const scale of IDP_SCALES) for (const curve of IDP_CURVES) {
+    const v = (id) => (isDefender(id) ? shape(prior[id], scale, curve) : prior[id]);
+    let loss = 0;
+    for (const t of pool) {
+      const [a, b] = t.sides.map((side) => Math.pow(side.reduce((sum, id) => sum + Math.pow(v(id), 1.4), 0), 1 / 1.4));
+      loss += t.weight * Math.pow(0.5, Math.max(0, now - t.ts) / (halfLife * DAY)) * Math.min(Math.log(a / b) ** 2, 4);
+    }
+    if (loss < best.loss) best = { ...best, scale, curve, loss };
+  }
+  return best;
+}
+
 async function main() {
   const state = await (await fetch("https://api.sleeper.app/v1/state/nfl")).json();
   const season = state.league_season || state.season;
@@ -116,6 +185,7 @@ async function main() {
   }
 
   if (!NO_CRAWL) {
+    await tagIdp(crawl, Math.round(BUDGET * IDP_TAG_SHARE));
     await crawler.discover(crawl, season, Math.round(BUDGET * DISCOVER_SHARE));
     const order = Object.entries(crawl.leagues).sort((a, b) => a[1].at - b[1].at);
     await crawler.pool(order, ([id, l]) => crawler.scanLeague(id, l, week, store));
@@ -127,16 +197,30 @@ async function main() {
   const trades = Object.values(store).filter((t) => t.ts >= cutoff).sort((a, b) => a.ts - b.ts);
 
   const players = loadPlayers();
+  const defense = await defenders();
   const [cur, prev] = await Promise.all([seasonTotals(state.season), seasonTotals(state.previous_season)]);
-  const inputs = M.playerInputs({ players, cur, prev });
-  const priors = Object.fromEntries(M.FORMATS.map((f) => [f, M.priorValues(inputs, f, { week })]));
-  const ids = Object.keys(inputs.players);
-  const keep = (f) => (M.modeOf(f) === "dynasty" ? [...ids, ...Object.keys(priors[f]).filter(M.isPick)] : ids);
+  const inputs = M.playerInputs({ players: { ...defense, ...players }, cur, prev });
+  const allFormats = [...M.FORMATS, ...M.IDP_FORMATS];
+  const priors = Object.fromEntries(allFormats.map((f) => [f, M.priorValues(inputs, f, { week })]));
+  const ids = Object.keys(inputs.players).filter((id) => !M.IDP.includes(inputs.players[id].position));
+  const keep = (f) => {
+    const own = Object.keys(priors[f]).filter((id) => !M.isPick(id));
+    const players_ = M.isIdpFormat(f) ? own : ids;
+    return M.modeOf(f) === "dynasty" ? [...players_, ...Object.keys(priors[f]).filter(M.isPick)] : players_;
+  };
 
   const now = Date.now();
+  // IDP leagues' dynasty trades, again, as their IDP format.
+  const idpTrades = trades.filter((t) => crawl.leagues[t.league]?.idp && M.modeOf(t.format) === "dynasty").map((t) => ({ ...t, format: `${t.format}-idp` }));
+  // Defenders' model values, scaled to what IDP managers pay for them.
+  for (const f of M.IDP_FORMATS) {
+    const best = idpShape(f, idpTrades, priors[f], (id) => !!defense[id], now);
+    for (const id of Object.keys(priors[f])) if (defense[id]) priors[f][id] = best.shape(priors[f][id], best.scale, best.curve);
+    console.log(`${f}: defenders' model reshaped, scale ${best.scale}, curve ${best.curve} (from ${best.trades} trades with a defender)`);
+  }
   const fits = {};
-  for (const f of M.FORMATS) {
-    fits[f] = fitFormat(f, trades, priors[f], keep(f), now);
+  for (const f of allFormats) {
+    fits[f] = fitFormat(f, M.isIdpFormat(f) ? idpTrades : trades, priors[f], keep(f), now);
     const top = fits[f].rows.slice(0, 12).map((r) => `${M.isPick(r.id) ? M.pickInfo(r.id).label : inputs.players[r.id]?.name} ${r.v}`);
     console.log(`${f}: ${fits[f].trades} trades from ${fits[f].leagues} leagues${fits[f].building ? " (building: model values)" : ""}\n  ${top.join(", ")}`);
   }
@@ -178,10 +262,26 @@ async function main() {
     stats[f] = { trades: fits[f].trades, leagues: fits[f].leagues, building: fits[f].building };
   }
   stats.leaguesKnown = Object.keys(crawl.leagues).length;
+  stats.idpLeaguesKnown = Object.values(crawl.leagues).filter((l) => l.idp).length;
+
+  // IDP: each format's values (offense and the top defenders; picks as above),
+  // and who the defenders are.
+  const idp = {}, idpPlayers = {};
+  for (const f of M.IDP_FORMATS) {
+    const qb = f.split("-")[1];
+    const v = (idp[qb] = {});
+    let d = 0;
+    for (const r of fits[f].rows) {
+      if (M.isPick(r.id)) Object.assign(v, M.pagePickValues(r.id, r.v, now));
+      else if (!defense[r.id]) v[r.id] = r.v;
+      else if (d++ < IDP_KEEP) { v[r.id] = r.v; idpPlayers[r.id] = [defense[r.id].name, defense[r.id].position, defense[r.id].team, defense[r.id].age]; }
+    }
+    stats[f] = { trades: fits[f].trades, leagues: fits[f].leagues, building: fits[f].building };
+  }
 
   const opts = { dryRun: DRY_RUN, by: "scripts/refresh-nfl-market.js" };
-  C.writeIfChanged(OUT, "NFL_MARKET", { updatedOn: today, season, stats, values, model, trades: trades_, trends },
-    { ...opts, compareOn: (d) => ({ values: d.values, stats: d.stats }) });
+  C.writeIfChanged(OUT, "NFL_MARKET", { updatedOn: today, season, stats, values, model, trades: trades_, trends, idp, idpPlayers },
+    { ...opts, compareOn: (d) => ({ values: d.values, stats: d.stats, idp: d.idp }) });
   C.writeIfChanged(HISTORY_OUT, "NFL_MARKET_HISTORY", history, opts);
   const names = Object.fromEntries(Object.entries(players).map(([id, p]) => [id, p.name]));
   const db = M.tradeDatabase(Object.fromEntries(M.FORMATS.map((f) => [f, fits[f].usable])), names, now);

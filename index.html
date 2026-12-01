@@ -11597,8 +11597,8 @@ function TriviaDailyGrid() {
 // seasons in data/nfl-seasons.js. The first clue is vague. Each miss (or skip)
 // unlocks the next one, and the last clue is his initials. The pool is
 // everyone with 3+ top-30 seasons and 2+ top-12s, so the answer is someone a
-// fantasy player has heard of. A player listed at two positions in one season
-// (a WR Sleeper now calls a TE) counts that season once, at the first position. College comes from Sleeper's player
+// fantasy player has heard of. The file lists each player at one position a
+// season; the guard below keeps a player to one entry a season regardless. College comes from Sleeper's player
 // map when it's loaded; the answer never depends on it.
 const TRIVIA_WHO_KEY = "ff-valuediff:who-am-i";
 const TRIVIA_WHO_GUESSES = 6;

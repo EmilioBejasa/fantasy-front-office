@@ -31,7 +31,9 @@ async function fetchSeason(season, position) {
   if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
   const rows = await res.json();
   return rows
-    .filter((r) => r.stats?.pts_ppr > 0 && r.player?.last_name && (r.player.position === position || (r.player.fantasy_positions || []).includes(position)))
+    // His main position only: fantasy_positions would also list Kelvin Benjamin
+    // (a WR who tried TE later) among the tight ends, in two places at once.
+    .filter((r) => r.stats?.pts_ppr > 0 && r.player?.last_name && r.player.position === position)
     .map((r) => [`${r.player.first_name} ${r.player.last_name}`.trim(), r.team || r.player.team || null, Math.round(r.stats.pts_ppr * 10) / 10])
     .sort((a, b) => b[2] - a[2])
     .slice(0, TOP);

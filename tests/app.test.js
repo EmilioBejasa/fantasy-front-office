@@ -1046,3 +1046,25 @@ test("trivia Top 20 IDP: every past season ranks 20+ DL, LB and DB, each defende
   }
   assert.ok(app.TRIVIA_IDP.has("LB") && !app.TRIVIA_IDP.has("WR"));
 });
+
+test("IDP on the Trading Floor and Trade Database: defenders get model and trades, formats name IDP", () => {
+  const rows = Array.from({ length: 30 }, (_, i) => ({ id: `o${i}`, name: `O${i}`, position: ["QB", "RB", "WR", "TE"][i % 4], value: 9000 - i * 250, ktcListed: true }));
+  const market = {
+    model: { dynasty: { sf: Object.fromEntries(rows.map((r) => [r.id, r.value])) } }, trades: { dynasty: { sf: {} } },
+    idp: { sf: { ...Object.fromEntries(rows.map((r) => [r.id, r.value / 2])), d1: 2000 } },
+    idpModel: { sf: { ...Object.fromEntries(rows.map((r) => [r.id, r.value / 4])), d1: 1000 } },
+    idpTrades: { sf: { d1: 6.5 } },
+    idpPlayers: { d1: ["Big Linebacker", "LB", "DAL", 25] },
+  };
+  const settings = { mode: "dynasty", qb: "sf", idp: true };
+  const withIdp = app.applyIdpValues(rows, settings, market);
+  const lb = plain(app.nflMarketRows(withIdp, settings, market)).find((r) => r.id === "d1");
+  assert.equal(lb.value, 4000);
+  assert.equal(lb.model, 4000, "model rescaled like the offense's (×4)");
+  assert.equal(lb.trades, 6.5);
+  assert.equal(lb.posRank, 1);
+  assert.equal(app.nflMarketFormat(settings), "dynasty-sf-idp");
+  assert.equal(app.nflMarketFormat({ ...settings, mode: "redraft" }), "redraft-sf");
+  assert.equal(app.nflMarketFormat({ ...settings, idp: false }), "dynasty-sf");
+  assert.equal(app.nflFormatLabel("dynasty-sf-idp"), "dynasty Superflex IDP");
+});

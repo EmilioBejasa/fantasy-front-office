@@ -2456,10 +2456,15 @@ function applyIdpValues(rows, settings, market = window.NFL_MARKET) {
   const pairs = rows.filter((r) => r.position !== "PICK" && set[r.id] > 0 && r.value > 0).map((r) => [set[r.id], r.value]);
   const scale = marketRescaler(pairs);
   if (!scale) return rows;
+  // The IDP fit's model is on its own scale too: rescaled the same way, from
+  // the offense's model values in both fits.
+  const idpModel = market.idpModel?.[settings.qb] || {}, mainModel = market.model?.dynasty?.[settings.qb] || {};
+  const scaleModel = marketRescaler(Object.keys(idpModel).filter((id) => !who[id] && mainModel[id] > 0).map((id) => [idpModel[id], mainModel[id]]));
   const have = new Set(rows.map((r) => r.id));
   const defenders = Object.entries(who).filter(([id]) => set[id] > 0 && !have.has(id)).map(([id, [name, position, team, age]]) => ({
     id, name, position, team: team || null, age: age ?? null, value: scale(set[id]), redraftValue: null, fcValue: null, fcRedraftValue: null,
     ktcListed: false, idpListed: true, trend30: 0, tier: null,
+    idpModel: scaleModel && idpModel[id] > 0 ? scaleModel(idpModel[id]) : null, idpTrades: market.idpTrades?.[settings.qb]?.[id] ?? 0,
   }));
   return rankRows([...rows, ...defenders]);
 }
@@ -5942,7 +5947,7 @@ function MyLeagues({ settings, setSettings, navigate, scores }) {
   const posAvg = Object.fromEntries(ROOM_POSITIONS.map((p) => [p, n ? teams.reduce((s, t) => s + t.byPos[p], 0) / n : 0]));
 
   // What managers paid lately for each trade target, in this league's format.
-  const [, recentTrades] = useRecentTrades(loadNflTrades, !!raw, values.rows, `${leagueSettings.mode}-${leagueSettings.qb}`);
+  const [, recentTrades] = useRecentTrades(loadNflTrades, !!raw, values.rows, nflMarketFormat(leagueSettings));
   const priceOf = useMemo(() => {
     if (!recentTrades.length) return null;
     const cache = {};
@@ -6496,6 +6501,8 @@ function MarketComparison({ sides, byId, rows, settings, result, source }) {
 // trade counts and the latest trades link into the Trade Ledger.
 const NFL_MARKET_DISAGREE_MIN = 1500; // the vs FantasyCalc lists start at this value
 const NFL_MARKET_POSITIONS = ["ALL", "QB", "RB", "WR", "TE"].map((p) => ({ key: p, label: p }));
+// The market and trade format for these settings: "dynasty-sf", or with IDP on (dynasty) "dynasty-sf-idp".
+const nflMarketFormat = (s) => `${s.mode}-${s.qb}${s.idp && s.mode === "dynasty" ? "-idp" : ""}`;
 const MARKET_FEED = 6; // Trading Floor trades before "All … in the Trade Ledger"
 
 // The Trade Ledger's key for a FantasyCalc pick row ("2027 1st (Early)" → "p2027-1-early").
@@ -6516,10 +6523,10 @@ function nflMarketRows(rows, settings, market = window.NFL_MARKET) {
   const players = rows.filter((r) => r.position !== "PICK");
   const fcRank = {};
   [...players].filter((r) => r.fcValue > 0).sort((a, b) => b.fcValue - a.fcValue).forEach((r, i) => { fcRank[r.id] = i + 1; });
-  const listed = rows.filter((r) => r.ktcListed).map((r) => {
+  const listed = rows.filter((r) => r.ktcListed || r.idpListed).map((r) => {
     const pick = r.position === "PICK";
     const key = pick ? marketPickKey(r.name) : r.id;
-    const m = model[key] ?? null, n = trades[key] ?? 0;
+    const m = r.idpListed ? r.idpModel : model[key] ?? null, n = r.idpListed ? r.idpTrades : trades[key] ?? 0;
     return {
       id: r.id, pick, name: r.name, position: r.position, team: r.team || null, age: r.age ?? null,
       value: r.value, model: m, gap: m == null ? 0 : r.value - m, trades: n, thin: n < NBA_MARKET_THIN,
@@ -6642,18 +6649,19 @@ function NflMarketProfile({ id, dynasty, settings }) {
 
 function NflMarket({ data, settings, setSettings }) {
   const own = data.source?.key === "own";
-  const format = `${settings.mode}-${settings.qb}`;
+  const format = nflMarketFormat(settings);
+  const idp = format.endsWith("-idp");
   const [pos, setPos] = useState("ALL");
   const [query, setQuery] = useState("");
   const [sortBy, setSortBy] = useState("value");
-  const rows = useMemo(() => (own ? nflMarketRows(data.rows, settings) : []), [own, data.rows, settings.mode, settings.qb]);
+  const rows = useMemo(() => (own ? nflMarketRows(data.rows, settings) : []), [own, data.rows, settings.mode, settings.qb, settings.idp]);
   const view = useMemo(() => nflMarketView(rows, { pos, query, sortBy }), [rows, pos, query, sortBy]);
   const stats = window.NFL_MARKET?.stats?.[format];
   const [db, list] = useRecentTrades(loadNflTrades, own, data.rows, format);
   const dynasty = settings.mode === "dynasty";
   const history = useDataFile(loadNflMarketHistory, own && dynasty); // weekly, dynasty only
-  const posOptions = dynasty ? [...NFL_MARKET_POSITIONS, { key: "PICK", label: "Picks" }] : NFL_MARKET_POSITIONS;
-  useEffect(() => { if (!dynasty && pos === "PICK") setPos("ALL"); }, [dynasty, pos]);
+  const posOptions = dynasty ? [...NFL_MARKET_POSITIONS, ...(idp ? IDP_POSITION_OPTIONS : []), { key: "PICK", label: "Picks" }] : NFL_MARKET_POSITIONS;
+  useEffect(() => { if ((!dynasty && pos === "PICK") || (!idp && IDP_POSITIONS.includes(pos))) setPos("ALL"); }, [dynasty, idp, pos]);
 
   return (
     <div className="flex flex-col gap-5">
@@ -6673,11 +6681,13 @@ function NflMarket({ data, settings, setSettings }) {
           for those trades in the Trade Ledger), and <strong>vs Model</strong> shows where managers disagree with the numbers.{" "}
           <strong>vs FC</strong> is FantasyCalc's rank for the player minus the market's, among players: + means managers pay more than
           FantasyCalc says. The market has no league-size or scoring options; TE premium is this site's estimate on top (not on
-          the model).
+          the model).{" "}With <strong>IDP</strong> on, defenders join the list from the IDP leagues' own fit
+          {window.NFL_MARKET?.stats?.idpLeaguesKnown ? ` (${window.NFL_MARKET.stats.idpLeaguesKnown.toLocaleString()} IDP leagues)` : ""}, on this scale, and
+          the trades below are those leagues'; offense keeps its regular values.
         </AboutData>
       </header>
 
-      <LeagueSettings settings={settings} setSettings={setSettings} fields={["mode", "qb", "tep"]} />
+      <LeagueSettings settings={settings} setSettings={setSettings} fields={["mode", "qb", "tep", "idp"]} />
 
       {!own ? (
         <p className="text-sm py-6 text-center" style={{ color: "var(--text-muted)" }}>The market file isn't available right now.</p>
@@ -6709,7 +6719,7 @@ function NflMarket({ data, settings, setSettings }) {
             </div>
           )}
           <MarketTable key={format} rows={view} sortBy={sortBy} setSortBy={setSortBy} showTiers={false} sport="nfl" weekly={false} consensus
-            history={dynasty ? history : null} historyKey={format} />
+            history={dynasty ? history : null} historyKey={`${settings.mode}-${settings.qb}`} />
 
           <LatestTrades sport="nfl" db={db} list={list} format={format} />
         </>
@@ -7194,10 +7204,10 @@ All of a player's or pick's on the Trade Ledger:{" "}
   );
 }
 
-const nflFormatLabel = (format) => format.replace("-", " ").replace("sf", "Superflex").replace("1qb", "1QB");
+const nflFormatLabel = (format) => format.replace("-idp", " IDP").replace("-", " ").replace("sf", "Superflex").replace("1qb", "1QB");
 
 function TradeDatabase({ data, settings, setSettings }) {
-  const format = `${settings.mode}-${settings.qb}`;
+  const format = nflMarketFormat(settings);
   const [db, list] = useRecentTrades(loadNflTrades, true, data.rows, format);
 
   return (
@@ -7216,11 +7226,12 @@ function TradeDatabase({ data, settings, setSettings }) {
           and round. Each player and pick shows its value today in these settings, with each side's plain total; values have
           moved since a trade was made, and the Trade Desk's stud adjustment and roster spot credit aren't in the totals (open a
           trade there for the full verdict). A pick that's since been drafted, or a player the values no longer list, shows a
-          dash. Search for players and picks to see what they've gone for; the search is kept in the page's link. <DynastyStatusLine data={data} />
+          dash. Search for players and picks to see what they've gone for; the search is kept in the page's link. With <strong>IDP</strong> on,
+          the list is IDP leagues' trades, defenders included. <DynastyStatusLine data={data} />
         </AboutData>
       </header>
 
-      <LeagueSettings settings={settings} setSettings={setSettings} fields={["mode", "qb", "tep"]} />
+      <LeagueSettings settings={settings} setSettings={setSettings} fields={["mode", "qb", "tep", "idp"]} />
 
       <TradeDbBrowser db={db} list={list} format={format} label={nflFormatLabel(format)} />
     </div>
@@ -7279,7 +7290,7 @@ const tradeDeskTab = (saved, hasDeal) => (!hasDeal ? "movers" : TRADE_DESK_TABS.
 function TradeCalculator({ data, settings, setSettings }) {
   const [sides, setSides] = useState(readTradeHash);
   useEffect(() => { writeTradeHash(sides); }, [sides]);
-  const tradeFormat = `${settings.mode}-${settings.qb}`;
+  const tradeFormat = nflMarketFormat(settings);
   const hasDeal = sides[0].length + sides[1].length > 0;
   const [tradesDb, tradeList] = useRecentTrades(loadNflTrades, hasDeal, data.rows, tradeFormat);
   const comparables = useMemo(() => tradeDbComparables(tradeList, sides), [tradeList, sides]);
@@ -10702,7 +10713,7 @@ function NflProfile({ dynasty, settings }) {
   const name = row?.name || bio?.name;
   const pos = row?.position || bio?.position;
   useEffect(() => { if (name) document.title = `${name} · Football · Fantasy Front Office`; }, [name]);
-  const tradeFormat = `${settings.mode}-${settings.qb}`;
+  const tradeFormat = nflMarketFormat(settings);
   const [tradesDb, tradeList] = useRecentTrades(loadNflTrades, !!id, dynasty.rows, tradeFormat);
 
   if (!id) return <ProfileMessage back={back}>No player picked.</ProfileMessage>;
@@ -12555,9 +12566,9 @@ function HomeDashboard({ sport, dynasty, nba }) {
   const [tradesRef, tradesSeen] = useInView();
   const isNfl = sport === "nfl";
   const own = dynasty.source?.key === "own";
-  const nflFormat = `${dynasty.settings.mode}-${dynasty.settings.qb}`;
+  const nflFormat = nflMarketFormat(dynasty.settings);
   const nflRows = useMemo(() => (isNfl && own ? nflMarketRows(dynasty.rows, dynasty.settings) : []),
-    [isNfl, own, dynasty.rows, dynasty.settings.mode, dynasty.settings.qb]);
+    [isNfl, own, dynasty.rows, dynasty.settings.mode, dynasty.settings.qb, dynasty.settings.idp]);
   const [nflDb, nflList] = useRecentTrades(loadNflTrades, isNfl && own && tradesSeen, dynasty.rows, nflFormat);
   const [nbaFormat] = useNbaMarketFormat();
   const nbaMarket = useDataFile(loadNbaMarket, !isNfl);

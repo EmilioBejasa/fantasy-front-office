@@ -308,6 +308,16 @@ test("nfl-market IDP: defenders by group, two-way players stay on offense, IDP f
   assert.ok(nfl.isIdpFormat("dynasty-1qb-idp") && !nfl.isIdpFormat("dynasty-1qb"));
 });
 
+test("nfl-market tradeDatabase: IDP formats index into the list given", () => {
+  const now = Date.UTC(2026, 10, 1);
+  const t = (format) => ({ ts: now - 1000, format, size: 12, sides: [["1"], ["2"]] });
+  const formats = [...nfl.FORMATS, ...nfl.IDP_FORMATS];
+  const db = nfl.tradeDatabase({ "dynasty-sf": [t("dynasty-sf")], "dynasty-sf-idp": [t("dynasty-sf-idp")] }, { 1: "A", 2: "B" }, now, formats);
+  assert.deepEqual(db.formats, formats);
+  assert.deepEqual(db.trades.map((x) => db.formats[x[1]]).sort(), ["dynasty-sf", "dynasty-sf-idp"]);
+  assert.deepEqual(nfl.tradeDatabase({ "dynasty-sf-idp": [t("dynasty-sf-idp")] }, {}, now).trades, [], "without the IDP formats, none");
+});
+
 test("sleeper-crawl addPoint and trend: one point a week, the newest moves forward", () => {
   const h = { dates: [] };
   crawl.addPoint(h, "2026-10-01", { a: [{ id: "x", v: 100 }] }, ["a"], 53);

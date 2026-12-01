@@ -13,8 +13,10 @@
 //   tradeDatabase in lib/nfl-market.js).
 // data/nfl-market.js also carries the IDP formats (dynasty only): idp holds
 // "1qb" and "sf" value sets fit from IDP leagues' trades, offense and
-// defenders together, and idpPlayers the defenders' name, position, team and
-// age (they aren't in data/nfl-players.js).
+// defenders together, idpModel and idpTrades each listed player's model value
+// and effective trades in those fits, and idpPlayers the defenders' name,
+// position, team and age (they aren't in data/nfl-players.js). The Trade
+// Database has the IDP formats' trades too.
 // and keeps its working state in cache/ (committed, not deployed):
 // - cache/nfl-market-crawl.json: the leagues found and how far each has been read.
 // - cache/nfl-trades.json: every trade collected (a year's worth).
@@ -266,25 +268,26 @@ async function main() {
 
   // IDP: each format's values (offense and the top defenders; picks as above),
   // and who the defenders are.
-  const idp = {}, idpPlayers = {};
+  const idp = {}, idpModel = {}, idpCounts = {}, idpPlayers = {};
   for (const f of M.IDP_FORMATS) {
     const qb = f.split("-")[1];
-    const v = (idp[qb] = {});
+    const v = (idp[qb] = {}), mv = (idpModel[qb] = {}), n = (idpCounts[qb] = {});
     let d = 0;
     for (const r of fits[f].rows) {
-      if (M.isPick(r.id)) Object.assign(v, M.pagePickValues(r.id, r.v, now));
-      else if (!defense[r.id]) v[r.id] = r.v;
-      else if (d++ < IDP_KEEP) { v[r.id] = r.v; idpPlayers[r.id] = [defense[r.id].name, defense[r.id].position, defense[r.id].team, defense[r.id].age]; }
+      if (M.isPick(r.id)) { Object.assign(v, M.pagePickValues(r.id, r.v, now)); continue; }
+      if (defense[r.id] && d++ >= IDP_KEEP) continue;
+      v[r.id] = r.v; mv[r.id] = r.prior; n[r.id] = r.n;
+      if (defense[r.id]) idpPlayers[r.id] = [defense[r.id].name, defense[r.id].position, defense[r.id].team, defense[r.id].age];
     }
     stats[f] = { trades: fits[f].trades, leagues: fits[f].leagues, building: fits[f].building };
   }
 
   const opts = { dryRun: DRY_RUN, by: "scripts/refresh-nfl-market.js" };
-  C.writeIfChanged(OUT, "NFL_MARKET", { updatedOn: today, season, stats, values, model, trades: trades_, trends, idp, idpPlayers },
+  C.writeIfChanged(OUT, "NFL_MARKET", { updatedOn: today, season, stats, values, model, trades: trades_, trends, idp, idpModel, idpTrades: idpCounts, idpPlayers },
     { ...opts, compareOn: (d) => ({ values: d.values, stats: d.stats, idp: d.idp }) });
   C.writeIfChanged(HISTORY_OUT, "NFL_MARKET_HISTORY", history, opts);
-  const names = Object.fromEntries(Object.entries(players).map(([id, p]) => [id, p.name]));
-  const db = M.tradeDatabase(Object.fromEntries(M.FORMATS.map((f) => [f, fits[f].usable])), names, now);
+  const names = Object.fromEntries(Object.entries({ ...defense, ...players }).map(([id, p]) => [id, p.name]));
+  const db = M.tradeDatabase(Object.fromEntries(allFormats.map((f) => [f, fits[f].usable])), names, now, allFormats);
   C.writeIfChanged(DB_OUT, "NFL_TRADES", db, { ...opts, compareOn: (d) => d.trades });
   if (!DRY_RUN) {
     fs.mkdirSync(path.dirname(CRAWL), { recursive: true });

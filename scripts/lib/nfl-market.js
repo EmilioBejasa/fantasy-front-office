@@ -286,11 +286,13 @@ function pagePickValues(id, v, now) {
 
 // The Trade Database (data/nfl-trades.js): every trade the fit used, for the
 // page to browse and judge. usable: { format: [trade] } (cleanTrades' lists);
-// names: { id: name }. A trade is [ts, format index, league size, side A,
+// names: { id: name }; formats: the format list the indexes point into
+// (the IDP formats too, so IDP leagues' trades are browsable). A trade is
+// [ts, format index, league size, side A,
 // side B], newest first. Picks become their draft ("p2027-1"), since a
 // "pick-1-1" means a different draft depending on when it was traded, plus
 // the slot when it's known ("p2027-1-early").
-function tradeDatabase(usable, names, now = Date.now()) {
+function tradeDatabase(usable, names, now = Date.now(), formats = FORMATS) {
   const asset = (id, ts, slot) => {
     if (!N.isPick(id)) return id;
     const [, out, round] = id.split("-").map(Number);
@@ -299,14 +301,14 @@ function tradeDatabase(usable, names, now = Date.now()) {
   const trades = [];
   const seen = new Set();
   for (const [format, list] of Object.entries(usable)) {
-    const f = FORMATS.indexOf(format);
+    const f = formats.indexOf(format);
     if (f < 0) continue;
     for (const t of list) trades.push([t.ts, f, t.size || 12, ...t.sides.map((s, si) => s.map((id, i) => asset(id, t.ts, t.slots?.[si]?.[i])))]);
   }
   trades.sort((a, b) => b[0] - a[0]);
   for (const t of trades) for (const s of [t[3], t[4]]) for (const id of s) if (id[0] !== "p") seen.add(id);
   const used = Object.fromEntries([...seen].sort().map((id) => [id, names[id] || "Unknown player"]));
-  return { updatedOn: new Date(now).toISOString().slice(0, 10), draftYear: nextDraftYear(now), formats: FORMATS, names: used, trades };
+  return { updatedOn: new Date(now).toISOString().slice(0, 10), draftYear: nextDraftYear(now), formats, names: used, trades };
 }
 
 module.exports = {

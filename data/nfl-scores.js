@@ -379,7 +379,7 @@ window.NFL_SCORES = {
     {"id":"sl-7891","name":"Brock Wright","team":"DET","position":"TE","extra":true},
     {"id":"sl-7922","name":"Riley Patterson","team":"BAL","position":"K","extra":true},
     {"id":"sl-8111","name":"Cade Otton","team":"TB","position":"TE","extra":true},
-    {"id":"sl-8116","name":"Pierre Strong Jr.","team":"GB","position":"RB","extra":true},
+    {"id":"sl-8116","name":"Pierre Strong","team":"GB","position":"RB","extra":true},
     {"id":"sl-8117","name":"Jalen Tolbert","team":"MIA","position":"WR","extra":true},
     {"id":"sl-8119","name":"Jahan Dotson","team":"ATL","position":"WR","extra":true},
     {"id":"sl-8122","name":"Zonovan Knight","team":"ARI","position":"RB","extra":true},
